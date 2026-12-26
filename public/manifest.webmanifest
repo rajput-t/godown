@@ -1,0 +1,14 @@
+{
+  "name": "Godown", "short_name": "Godown", "description": "Stock, scanning and GST billing for small shops",
+  "start_url": "./", "scope": "./", "display": "standalone", "orientation": "portrait",
+  "background_color": "#8f1d1a", "theme_color": "#8f1d1a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    { "name": "New bill", "url": "./#/bill" },
+    { "name": "Receive stock", "url": "./#/receive" },
+    { "name": "Check an item", "url": "./#/check" }
+  ]
+}
