@@ -39,6 +39,7 @@ async function open(b, name, at = URL) {
     await p.evaluate(keys => { for (const key of keys) document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) }, [...code, 'Enter']); await new Promise(r => setTimeout(r, 250)) }
   p.shot = n => p.screenshot({ path: `${OUT}/${name}-${n}.png` })
   p.wide = () => p.evaluate(() => document.documentElement.scrollWidth - innerWidth)
+  await p.evaluateOnNewDocument(() => { const say = console.error; console.error = (...a) => say(...a.map(x => (x?.message ? `${x.name}: ${x.message} ${x.stack || ''}`.slice(0, 900) : x))) })
   await p.goto(at); await p.waitForSelector('main'); pages[name] = p
   return p
 }
@@ -182,27 +183,43 @@ scenes.together = async () => {
     await p.tap('Add a person'); await p.fill('Name', 'Ravi'); await p.fill('PIN (4', '1234'); await p.tap('Save'); await p.has('Saved')
     await p.go('phones'); await p.fill('Setup code', out().match(/first phone: (\S+)/)[1]); await p.fill('Name for this phone', 'Counter'); await p.shot('1-start'); await p.tap('Start sharing'); await p.has('Asha'); await p.go('phones'); await p.has('Its bill prefix')
     await p.tap('Add a phone'); await p.waitForSelector('.code'); const code = await p.$eval('.code', e => e.textContent); await p.shot('2-invite'); await p.tap('Close')
+    // customers, one of them with a debt the cashier must not see
+    await p.go('people'); for (const [n, m] of [['Gita Devi', '9811111111'], ['Mohan Lal', '9822222222']]) { await p.tap('Add a customer'); await p.fill('Name', n); await p.fill('Mobile', m); await p.tap('Save'); await p.has(n) }
+    const holds = x => x.evaluate(async () => { const g = await new Promise(r => { const o = indexedDB.open('godown'); o.onsuccess = () => r(o.result) }); const out = {}
+      for (const t of g.objectStoreNames) out[t] = await new Promise(r => { const a = g.transaction(t).objectStore(t).getAll(); a.onsuccess = () => r(a.result) }); g.close(); return out })
     // the second phone joins, and must be online for its first sign-in
     const c = await b.createBrowserContext(), q = await open({ newPage: () => c.newPage() }, 'together-two', AT + '#/join/' + code)
     await q.fill('Name for this phone', 'Back room'); await q.tap('Join'); await q.has('Who is using the app?'); await q.shot('1-signin')
     ok(!(await q.evaluate(async () => { const { promise, resolve } = Promise.withResolvers(); const r = indexedDB.open('godown'); r.onsuccess = () => { const g = r.result.transaction('users').objectStore('users').getAll(); g.onsuccess = () => resolve(JSON.stringify(g.result)) }; return promise })).includes('hash'), 'PIN hashes stay on the server')
+    const before = await holds(q); ok(!before.items.length && !before.bills.length && !before.parties.length, 'nothing but names before signing in')
     await q.tap('Ravi'); await q.fill('PIN for Ravi', '1234'); await q.tap('Sign in'); await q.waitForSelector('.who'); await q.go('items'); await q.has('Glucose biscuit')
     const stock = async x => { await x.go('items'); return x.evaluate(() => [...document.querySelectorAll('.rows li')].find(l => l.innerText.includes('Glucose')).innerText.match(/(-?\d+) pc/)[1]) }
     const sell = async x => { await x.go('bill'); await x.waitForSelector('.scanbox'); await x.wedge('4006381333931'); await x.tap('Take payment'); await x.tap('Finish bill'); await x.has('Made by') }
     await sell(q); await q.has('B2627-00001'); await until('the sale reaches the first phone', async () => (await stock(p)) === '47', 20000)
+    const has = await holds(q); ok(has.items.length === 3 && !has.items.some(i => 'cost' in i), 'price list without costs'); ok(!has.cash.length && !has.receipts.length && !has.users.find(u => u.owner).can.length, 'no cash or deliveries')
+    await sell(p); await q.go('bills'); await new Promise(r => setTimeout(r, 1500)); ok((await q.evaluate(() => document.querySelectorAll('.rows li').length)) === 1, 'a cashier lists only their own bill')
+    ok(!(await holds(q)).bills.some(b => b.by !== has.bills[0].by), 'no one else’s bill is on the phone')
+    // a customer found by name, then a credit bill
+    await q.go('bill'); await q.waitForSelector('.scanbox'); await q.wedge('4006381333931'); await q.tap('Take payment'); await q.fill('Someone not in the list', 'mohan'); await q.tap('Find'); await q.tap('Mohan Lal'); await q.shot('1b-find'); await q.tap('Credit'); await q.tap('Finish bill'); await q.has('Mohan Lal')
+    // the owner sees everyone's figures, and the cost the cashier's phone never knew
+    await p.go('reports'); await p.has('Billed by'); await p.has('Ravi'); ok(!(await p.evaluate(() => document.body.innerText.includes('have no cost'))), 'costs were filled in'); await p.shot('2b-reports')
+    await p.go('people'); await p.tap('Show everyone'); await p.has('Owed to you'); await p.shot('2c-people'); await p.go('cash'); await p.has('Cash that should be'); await p.has('₹20'); await p.shot('2d-cash')
+    await q.go('cash'); await q.tap('Count the drawer'); await q.fill('Cash you counted', '15'); await q.tap('Save the count'); await q.has('Count saved'); await q.tap('Done'); await p.go('cash'); await p.has('Counted ₹15, expected ₹20'); await p.go('activity'); await p.has('Signed in')
     // both sell with no server at all, then it comes back
     child.kill(); await until('server gone', async () => { try { await fetch(AT + 'api/hello'); return false } catch { return true } })
-    await sell(p); await sell(q); await q.has('B2627-00002'); await q.go(''); await q.has('Working without the server'); await q.shot('2-offline')
+    await sell(p); await sell(q); await q.has('B2627-00003'); await q.go(''); await q.has('Working without the server'); await q.shot('2-offline')
     // the owner also changes a price while cut off
     await p.go('items'); await p.tap('Glucose'); await p.tap('Change item'); await p.fill('Selling price', '9'); await p.tap('Save item'); await p.has('₹9')
     ;[child, out] = await start()
-    for (const x of [p, q]) await until('both agree on 45', async () => (await stock(x)) === '45', 25000).catch(async e => {
+    for (const x of [p, q]) await until('both agree on 43', async () => (await stock(x)) === '43', 25000).catch(async e => {
       const look = y => y.evaluate(async () => { const g = await new Promise(r => { const o = indexedDB.open('godown'); o.onsuccess = () => r(o.result) }); const all = t => new Promise(r => { const a = g.transaction(t).objectStore(t).getAll(); a.onsuccess = () => r(a.result) }); return JSON.stringify({ bills: (await all('bills')).map(b => b.no), moves: (await all('moves')).map(m => [m.type, m.qty]), stock: (await all('stock')).map(m => m.qty), outbox: await all('outbox'), last: (await all('kv')).find(k => k.k === 'link')?.v.last - Date.now(), hidden: document.hidden }) })
       throw new Error(e.message + '\n first: ' + await look(p) + '\n second: ' + await look(q)) })
     await until('the new price arrives', () => q.evaluate(() => document.body.innerText.includes('₹9')), 20000)
     // a removed phone is locked
-    await p.go('phones'); await p.has('Back room'); await p.shot('3-phones'); ok(await p.wide() <= 0, 'phones page fits'); await p.tap('Remove'); await p.tap('Remove'); await q.has('This phone was removed'); await q.shot('3-removed')
+    await p.go('phones'); await p.has('Back room'); await p.has('Set up for Ravi'); await p.shot('3-phones'); ok(await p.wide() <= 0, 'phones page fits');  await p.tap('Remove'); await p.tap('Remove'); await q.has('This phone was removed'); await q.shot('3-removed')
     await q.tap('Erase the records'); await q.has('Set up your shop')
+    // going back to one phone fetches everything first
+    ok((await holds(p)).receipts.length === 0, 'deliveries stay on the server'); await p.go('phones'); await p.tap('Disconnect this phone'); await p.tap('Disconnect'); await until('everything is back', async () => { const h = await holds(p); return h.receipts.length === 1 && h.bills.length === 5 && h.moves.length >= 7 && !h.dues.length }, 20000).catch(async e => { const h = await holds(p); throw new Error(e.message + ' ' + JSON.stringify({ receipts: h.receipts.length, bills: h.bills.length, moves: h.moves.length, dues: h.dues.length, link: h.kv.some(k => k.k === 'link') }) + p.errors.join('; ')) }); ok((await stock(p)) === '43', 'stock is unchanged after leaving')
     const errors = [...p.errors, ...q.errors].filter(e => !/Failed to load resource/.test(e)); ok(!errors.length, errors.join('; ')); await b.close(); return 'two phones sold apart and agreed afterwards; a removed phone was locked and erased'
   } finally { child.kill() }
 }

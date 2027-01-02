@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.js'
+import { Partial, useLook } from '../look.jsx'
 import { addCash, CASH_REASONS, closeDrawer, drawer } from '../ops.js'
 import { rupees, toPaise } from '../core/num.js'
 import { Choice, dateText, Empty, Field, Select, Sheet, timeText, toast, useAction, useMe, useT } from '../ui.jsx'
@@ -11,14 +12,17 @@ export function Cash() {
   const t = useT()
   const me = useMe()
   const seesAll = me.can('money')
-  const d = useLiveQuery(drawer, [])
+  const here = useLiveQuery(drawer, [])
+  const more = useLook('drawer', { n: here?.entries.length, since: here?.since }, seesAll && !!here) // asked again after each entry
+  const d = more.data || here, known = !more.linked || !!more.data
   const closes = useLiveQuery(async () => (await db.cash.where('kind').equals('close').sortBy('at')).reverse().slice(0, 30), [])
   const [sheet, setSheet] = useState(null)
   if (!d || !closes) return null
   return (
     <>
       {d.since > 0 && <p className="hint">{t('Since the last count, {d}', { d: `${new Date(d.since).toLocaleDateString('en-IN')} ${timeText(d.since)}` })}</p>}
-      {seesAll ? <>
+      <Partial of={more} />
+      {seesAll && !known ? more.busy && <p className="hint">{t('Looking…')}</p> : seesAll ? <>
         <Line label={t('Cash that should be in the drawer')} v={d.expected} big />
         <Line label={t('In the drawer at the start')} v={d.start} /><Line label={t('Cash sales, less refunds')} v={d.sales} />
         <Line label={t('Credit accounts and suppliers')} v={d.payments} /><Line label={t('Expenses and other cash')} v={d.other} />
@@ -29,7 +33,7 @@ export function Cash() {
       {d.entries.length > 0 && <><h2>{t('Entries')}</h2><ul className="rows">{d.entries.map(c => <li key={c.id}><div><b>{t(c.reason)}<small>{[c.note, timeText(c.at), c.mode === 'upi' && 'UPI'].filter(Boolean).join(' · ')}</small></b><span>{c.amount > 0 && '+'}{rupees(c.amount)}</span></div></li>)}</ul></>}
       {seesAll && <><h2>{t('Past counts')}</h2>
         {!closes.length && <Empty>{t('The drawer hasn’t been counted yet.')}</Empty>}
-        <ul className="rows">{closes.map(c => { const diff = c.counted - c.expected; return <li key={c.id}><div><b>{dateText(c.day)}<small>{t('Counted {a}, expected {b}', { a: rupees(c.counted), b: rupees(c.expected) })}</small></b><span className={diff ? 'bad-text' : 'ok-text'}>{diff ? (diff > 0 ? '+' : '') + rupees(diff) : t('Matches')}</span></div></li> })}</ul></>}
+        <ul className="rows">{closes.map(c => { const diff = c.expected == null ? 0 : c.counted - c.expected; return <li key={c.id}><div><b>{dateText(c.day)}<small>{c.expected == null ? t('Counted {a}', { a: rupees(c.counted) }) : t('Counted {a}, expected {b}', { a: rupees(c.counted), b: rupees(c.expected) })}</small></b><span className={diff ? 'bad-text' : 'ok-text'}>{diff ? (diff > 0 ? '+' : '') + rupees(diff) : t('Matches')}</span></div></li> })}</ul></>}
       {sheet === 'close' && <CloseSheet onClose={() => setSheet(null)} />}
       {(sheet === 'expense' || sheet === 'move') && <EntrySheet expense={sheet === 'expense'} onClose={() => setSheet(null)} />}
     </>
@@ -68,7 +72,7 @@ function CloseSheet({ onClose }) {
     <Sheet title={t('Count the drawer')} onClose={onClose}>
       {done ? <>
         <p className="total">{rupees(done.counted)}</p>
-        {me.can('money') ? <p className="hint">{diff ? t(diff > 0 ? '{x} more than expected' : '{x} less than expected', { x: rupees(Math.abs(diff)) }) : t('Exactly as expected')}</p> : <p className="hint">{t('Count saved')}</p>}
+        {me.can('money') && done.expected != null ? <p className="hint">{diff ? t(diff > 0 ? '{x} more than expected' : '{x} less than expected', { x: rupees(Math.abs(diff)) }) : t('Exactly as expected')}</p> : <p className="hint">{t('Count saved')}</p>}
         <button type="button" className="btn main" onClick={onClose}>{t('Done')}</button>
       </> : <form onSubmit={submit}>
         <Field label={t('Cash you counted (₹)')} value={f.counted} onChange={set('counted')} inputMode="decimal" required autoFocus />

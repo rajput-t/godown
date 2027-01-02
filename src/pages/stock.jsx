@@ -5,6 +5,7 @@ import { countDiff, moveStock, postCount, receive } from '../ops.js'
 import { amount, plain, qtyText, rupees, toPaise, toQty } from '../core/num.js'
 import { dateText, Empty, Field, go, Select, Sheet, Stepper, toast, useAction, useDraft, useItemMap, usePlaces, useT } from '../ui.jsx'
 import { ScanBox } from '../scan.jsx'
+import { useLikely } from '../look.jsx'
 
 export const Check = () => <ScanBox onItem={i => go('item/' + i.id)} />
 
@@ -17,6 +18,8 @@ export function Receive() {
   const suppliers = useLiveQuery(() => db.parties.where('kind').equals('supplier').sortBy('name'), [])
   const blank = { partyId: '', billNo: '', placeId: '', pay: '', lines: [] }
   const [d, setD] = useDraft('receive', blank)
+  const likely = useLikely(), items = useItemMap()
+  const next = (likely?.receive || []).map(id => items.get(id)).filter(i => i && !i.archived && !d.lines.some(l => l.itemId === i.id)).slice(0, 8)
   const [open, setOpen] = useState(null)
   if (!places || !suppliers) return null
   const patch = p => setD(o => ({ ...o, ...p }))
@@ -42,6 +45,7 @@ export function Receive() {
         <Select label={t('Put items in')} value={d.placeId} onChange={v => patch({ placeId: v })} options={placeOptions(places, t)} />
         <Select label={t('Supplier')} value={d.partyId} onChange={v => patch({ partyId: v })} options={[['', t('Not given')], ...suppliers.map(s => [s.id, s.name])]} />
       </div>
+      {next.length > 0 && <div className="chips" role="group" aria-label={t('Likely next')}>{next.map(i => <button type="button" key={i.id} onClick={() => add(i, 1000)}>{i.name}</button>)}</div>}
       {!d.lines.length && <Empty>{t('Scan each item as you unpack. Scanning a case barcode adds the full case.')}</Empty>}
       <ul className="rows lines">{d.lines.map(l => <li key={l.key}><div>
         <button type="button" className="name" onClick={() => setOpen(l.key)}><b>{l.name}</b><small>{places.find(p => p.id === l.placeId)?.code || t('No place')} · {l.exp ? t('Expires {d}', { d: dateText(l.exp) }) : t('No expiry date')} · {rupees(l.cost || 0)}/{l.unit}</small></button>

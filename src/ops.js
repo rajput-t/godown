@@ -1,4 +1,4 @@
-import { db, uid, getKv, isLinked, setKv, getSettings, saveSettings, stamp, TABLES } from './db.js'
+import { db, uid, getKv, isLinked, setKv, getSettings, saveSettings, stamp, TABLES, unsent } from './db.js'
 import { amount, day, docNumber, finYear, qtyText, rupees } from './core/num.js'
 import { computeBill, docTitle } from './core/gst.js'
 import { checkDigitOk, gstinOk, normCode } from './core/codes.js'
@@ -228,7 +228,13 @@ export async function saveParty(input) {
     return p
   })
 }
-export const balance = async partyId => sum(await db.ledger.where('partyId').equals(partyId).toArray(), l => l.amount)
+/** What each person owes. A phone that shares its shop holds only some lines, so it starts from the server's total. */
+export async function balances() {
+  const due = new Map(isLinked() ? (await db.dues.toArray()).map(d => [d.id, d.amount]) : [])
+  for (const l of isLinked() ? await unsent('ledger') : await db.ledger.toArray()) due.set(l.partyId, (due.get(l.partyId) || 0) + l.amount)
+  return due
+}
+export const balance = async id => isLinked() ? (await balances()).get(id) || 0 : sum(await db.ledger.where('partyId').equals(id).toArray(), l => l.amount)
 
 export async function takePayment(partyId, paise, mode, at = Date.now()) {
   need(paise > 0, 'Enter the amount received.')
@@ -242,7 +248,7 @@ export async function paySupplier(partyId, paise, mode, at = Date.now()) {
 
 // ---- the cash drawer
 
-/** Cash in the drawer since it was last counted, worked out from the records, and what came in other ways. */
+/** Cash in the drawer since it was last counted, worked out from the records, and what came in other ways. When phones share the shop, drawer() in server/compartments.py does the same sums. */
 export async function drawer() {
   const last = await db.cash.where('kind').equals('close').sortBy('at').then(l => l.at(-1))
   const since = table => table.where('at').above(last?.at ?? 0).toArray()
@@ -271,9 +277,11 @@ export async function closeDrawer({ counted, left }, at = Date.now()) {
   need(left >= 0 && left <= counted, 'You can’t leave more than you counted.')
   return tx(['money', 'bill'], async me => {
     const { expected, sales, payments, other, upi, card } = await drawer()
-    const row = { id: uid(), at, day: day(at), kind: 'close', amount: 0, expected, counted, left, sales, payments, other, upi, card, by: me.id }
+    // This phone may not hold everyone's sales. Then the server fills in what should have been there.
+    const sums = isLinked() ? { expected: null } : { expected, sales, payments, other, upi, card }
+    const row = { id: uid(), at, day: day(at), kind: 'close', amount: 0, counted, left, ...sums, by: me.id }
     await db.cash.add(row)
-    await log('close', me.id, `${rupees(counted)} (${counted - expected > 0 ? '+' : ''}${rupees(counted - expected)})`, at)
+    await log('close', me.id, rupees(counted) + (isLinked() ? '' : ` (${counted - expected > 0 ? '+' : ''}${rupees(counted - expected)})`), at)
     return row
   })
 }
@@ -308,6 +316,7 @@ export async function makeBill(cart, pay, at = Date.now()) {
     const shop = await getSettings()
     const series = await getKv('series', shop.series) // the server gives each phone its own
     const party = cart.partyId ? await db.parties.get(cart.partyId) : null
+    need(!cart.partyId || party, 'That customer isn’t on this phone now. Pick them again.')
     const sums = priceCart(cart, shop, party)
     need(pay.mode !== 'credit' || party, 'Pick the customer who is buying on credit.')
     need(shop.regime !== 'regular' || sums.total < 5000000 || (party && party.address), 'A bill of ₹50,000 or more needs the customer’s name and address.')
@@ -330,7 +339,7 @@ export async function makeBill(cart, pay, at = Date.now()) {
       shop: { name: shop.name, address: shop.address, phone: shop.phone, gstin: shop.regime === 'unregistered' ? '' : shop.gstin, state: shop.state },
       partyId: party?.id || '', party: party && { name: party.name, phone: party.phone, gstin: party.gstin, address: party.address, state: party.state },
       supplyState: party?.gstin ? party.state : shop.state, interstate: isInterstate(shop, party),
-      ...sums, lines: sums.lines.map((l, i) => ({ ...l, cost: items[i]?.cost || 0 })),
+      ...sums, lines: sums.lines.map((l, i) => ({ ...l, cost: items[i]?.cost ?? (isLinked() ? undefined : 0) })), // the server adds a cost this phone may not know
       mode: pay.mode, paidNow, by,
     }
     await db.bills.add(bill)
@@ -389,7 +398,9 @@ export async function returnBill(billId, qtys, { refund, restock }, at = Date.no
           const s = spots.get(k) || spots.set(k, { itemId: l.itemId, placeId: m.placeId, exp: m.exp, qty: 0 }).get(k)
           s.qty -= m.qty
         }
-        const { out } = pick([...spots.values()], l.qty)
+        // Without the sale's own movements on this phone, it goes back without a place.
+        const { out, short } = pick([...spots.values()], l.qty)
+        if (short) out.push({ itemId: l.itemId, placeId: '', exp: '', qty: short })
         await post('return', note.id, out, at, by)
         for (const o of out) past.push(o)
       }
@@ -402,13 +413,19 @@ export async function returnBill(billId, qtys, { refund, restock }, at = Date.no
 
 export const changeSettings = patch => tx(['owner'], async me => { await saveSettings(patch); await log('settings', me.id) })
 
-const isHere = k => ['backupKey', 'lastBackup', 'link'].includes(k) || k.startsWith('session:') // belong to this phone, not to the shop
-export async function exportAll() {
+const isHere = k => ['backupKey', 'lastBackup', 'link', 'likely'].includes(k) || k.startsWith('session:') // belong to this phone, not to the shop
+/** `rows`: every record from the server, when this phone holds only some. */
+export async function exportAll(rows) {
+  need(rows || !isLinked(), 'Can’t reach the shop’s server just now.')
   const data = {}
   await db.transaction('r', db.tables, async () => {
     await actor('owner')
     for (const t of TABLES) data[t] = await db.table(t).toArray()
   })
+  if (rows) {
+    const from = Map.groupBy(rows, r => r.t)
+    for (const t of TABLES) if (t !== 'pins') data[t] = [...(from.get(t) || []).map(r => r.row), ...(t === 'kv' ? data.kv.filter(r => r.k !== 'settings') : [])]
+  }
   data.kv = data.kv.filter(r => !isHere(r.k))
   return { app: 'godown', format: 2, made: new Date().toISOString(), data }
 }
@@ -432,10 +449,10 @@ export async function setBackupPassword(password) {
   const made = await makeKey(password)
   await tx(['owner'], () => setKv('backupKey', made))
 }
-export async function sealedBackup() {
+export async function sealedBackup(rows) {
   const key = await getKv('backupKey')
   need(key, 'Choose a backup password first.')
-  return seal(await exportAll(), key)
+  return seal(await exportAll(rows), key)
 }
 export const backupDone = () => tx(['owner'], async me => { await setKv('lastBackup', day()); await log('backup', me.id) })
 

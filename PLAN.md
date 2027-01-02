@@ -41,6 +41,8 @@ Common in shop billing apps or useful in a kirana, roughly in order of value:
 - [x] Turn a one-phone shop into a shared one without re-entering anything
 - [x] Automatic daily backups on the server
 - [x] Add a phone by QR code; remove a lost one
+- [x] Each phone holds only what its person may see, and of that what they will probably need (2027-01-02)
+- [ ] Check the guesses against a real shop's first two months
 - [ ] Two real phones on a shop's Wi-Fi for a week
 - [ ] Start the server with the computer, without a window
 

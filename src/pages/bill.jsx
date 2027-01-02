@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../db.js'
+import { db, getKv, isLinked } from '../db.js'
+import { likelyFirst, nextItems } from '../core/likely.js'
+import { Partial, useLikely, useLook } from '../look.jsx'
+import { look } from '../sync.js'
 import { makeBill, priceCart, returnBill, returnedSoFar } from '../ops.js'
 import { addDays, amount, day, plain, qtyText, rupees, toPaise, toQty } from '../core/num.js'
 import { pct } from '../core/gst.js'
@@ -17,12 +20,13 @@ export function Bill() {
   const t = useT()
   const shop = useShop()
   const me = useMe()
-  const quick = useQuick()
   const [cart, setCart] = useDraft('cart', EMPTY)
+  const quick = useQuick(cart.lines)
   const [held, setHeld] = useDraft('held', [])
   const [edit, setEdit] = useState(null)
   const [paying, setPaying] = useState(false)
   const party = useLiveQuery(async () => (cart.partyId ? await db.parties.get(cart.partyId) : null) ?? null, [cart.partyId])
+  useLook('party', { id: cart.partyId }, !!cart.partyId && party === null) // an unfinished bill from another day
   const setLine = (id, p) => setCart(c => ({ ...c, lines: c.lines.map(l => (l.itemId === id ? { ...l, ...p } : l)) }))
   const drop = id => setCart(c => ({ ...c, lines: c.lines.filter(l => l.itemId !== id) }))
   const add = (item, qty) => {
@@ -38,7 +42,7 @@ export function Bill() {
       {held.length > 0 && <div className="chips">{held.map((h, i) => <button type="button" key={i} onClick={() => { setHeld([...held.filter(x => x !== h), ...(cart.lines.length ? [cart] : [])]); setCart(h) }}>
         {t('Held, items: {n}', { n: h.lines.length })}, {h.lines[0].name}</button>)}</div>}
       <ScanBox onItem={add} />
-      {quick?.length > 0 && <div className="chips" role="group" aria-label={t('Often sold without a barcode')}>{quick.map(i => <button type="button" key={i.id} onClick={() => add(i, 1000)}>{i.name}</button>)}</div>}
+      {quick?.length > 0 && <div className="chips" role="group" aria-label={t('Likely next')}>{quick.map(i => <button type="button" key={i.id} onClick={() => add(i, 1000)}>{i.name}</button>)}</div>}
       {!cart.lines.length && <Empty>{t('Scan the first item. Tap a line to change its weight or price.')}</Empty>}
       <ul className="rows lines">{cart.lines.map(l => <li key={l.itemId}><div>
         <button type="button" className="name" onClick={() => setEdit(l.itemId)}><b>{l.name}</b><small>{rupees(l.price)}/{l.unit} · <strong>{rupees(amount(l.price, l.qty))}</strong></small></button>
@@ -55,13 +59,22 @@ export function Bill() {
   )
 }
 
-/** Loose goods can't be scanned off the packet, so the ones sold most in the last month get a button. */
-const useQuick = () => useLiveQuery(async () => {
+/**
+ * Buttons for what probably comes next. With a server, its guesses are used. A phone working alone offers
+ * the loose goods it sold most in the last month, as they can't be scanned off the packet.
+ */
+const useQuick = lines => useLiveQuery(async () => {
+  const likely = isLinked() && await getKv('likely')
+  if (likely?.sell) {
+    const on = lines.map(l => l.itemId), all = new Map((await db.items.toArray()).map(i => [i.id, i]))
+    const ids = nextItems(likely, on, { hour: new Date().getHours(), most: 12, loose: id => !!all.get(id)?.codes[0]?.startsWith('I:') })
+    return ids.map(id => all.get(id)).filter(i => i && !i.archived).slice(0, 8)
+  }
   const n = new Map()
   for (const b of await db.bills.where('day').aboveOrEqual(addDays(day(), -30)).reverse().limit(300).toArray()) for (const l of b.lines) n.set(l.itemId, (n.get(l.itemId) || 0) + 1)
   const items = (await db.items.bulkGet([...n.keys()])).filter(i => i && !i.archived && i.codes[0]?.startsWith('I:'))
   return items.sort((a, b) => n.get(b.id) - n.get(a.id)).slice(0, 8)
-}, [])
+}, [lines.map(l => l.itemId).join()])
 
 function EditLine({ line, onClose, onSave, onDrop }) {
   const t = useT()
@@ -97,7 +110,8 @@ function PaySheet({ cart, setCart, sums, party, onClose, onDone }) {
   const [mode, setMode] = useState('cash')
   const [given, setGiven] = useState('')
   const [adding, setAdding] = useState(false)
-  const people = useLiveQuery(() => db.parties.where('kind').equals('customer').sortBy('name'), []) || []
+  const likely = useLikely()
+  const people = likelyFirst(useLiveQuery(() => db.parties.where('kind').equals('customer').sortBy('name'), []) || [], likely?.parties)
   const g = toPaise(given) || 0
   const pick = id => setCart(c => ({ ...c, partyId: id }))
   const upi = `upi://pay?pa=${encodeURIComponent(shop.upi)}&pn=${encodeURIComponent(shop.name)}&am=${plain(sums.total)}&cu=INR`
@@ -110,10 +124,28 @@ function PaySheet({ cart, setCart, sums, party, onClose, onDone }) {
       {mode === 'upi' && (shop.upi ? <div className="upi"><Qr text={upi} /><p className="hint">{t('Check that the money has arrived before you finish. The app can’t see your bank.')}</p></div> : <p className="hint">{t('Add your UPI ID in Shop settings to show a payment QR here.')}</p>)}
       {mode === 'credit' && <Field label={t('Paid now, in cash (₹)')} value={given} onChange={setGiven} inputMode="decimal" hint={t('{x} goes on the account', { x: rupees(Math.max(0, sums.total - g)) })} />}
       <Select label={t('Customer')} value={cart.partyId} onChange={pick} options={[['', t('Walk-in')], ...people.map(p => [p.id, p.phone ? `${p.name} (${p.phone})` : p.name])]} />
+      {isLinked() && <FindCustomer onPick={pick} />}
       <button type="button" className="btn" onClick={() => setAdding(true)}>{t('Add a customer')}</button>
       <button type="button" className="btn main" disabled={busy || party === undefined} onClick={() => run(async () => onDone(await makeBill(cart, { mode, received: g })))}>{t('Finish bill')}</button>
       {adding && <PartySheet start={{ kind: 'customer' }} onClose={() => setAdding(false)} onSaved={p => { pick(p.id); setAdding(false) }} />}
     </Sheet>
+  )
+}
+
+/** The phone holds the customers who are likely today. Anyone else is found by name or number. */
+function FindCustomer({ onPick }) {
+  const t = useT()
+  const [run, busy] = useAction()
+  const [q, setQ] = useState('')
+  const [found, setFound] = useState(null)
+  const find = e => { e.preventDefault(); run(async () => setFound((await look('parties', { who: 'customer', q })).parties)) }
+  const take = p => run(async () => { await look('party', { id: p.id }); onPick(p.id); setFound(null); setQ('') })
+  return (
+    <form onSubmit={find}>
+      <Field label={t('Someone not in the list')} hint={t('At least 3 letters of the name, or digits of the number.')} value={q} onChange={v => { setQ(v); setFound(null) }} enterKeyHint="search" />
+      {q.trim().length > 2 && !found && <button className="btn" disabled={busy}>{t('Find')}</button>}
+      {found && <ul className="rows found">{found.map(p => <li key={p.id}><button type="button" disabled={busy} onClick={() => take(p)}><b>{p.name}</b><span>{p.phone}</span></button></li>)}{!found.length && <li><div>{t('Nothing matches.')}</div></li>}</ul>}
+    </form>
   )
 }
 
@@ -123,10 +155,13 @@ export function Bills() {
   // A cashier sees their own bills. Returns and money need everyone's.
   const all = me.can('return', 'money')
   const [d, setD] = useState(day())
-  const list = useLiveQuery(async () => [...(await db.bills.where('day').equals(d).toArray()), ...(await db.returns.where('day').equals(d).toArray())].filter(b => all || b.by === me.id).sort((a, b) => b.at - a.at), [d, all, me.id])
+  const here = useLiveQuery(async () => [...(await db.bills.where('day').equals(d).toArray()), ...(await db.returns.where('day').equals(d).toArray())].filter(b => all || b.by === me.id), [d, all, me.id])
+  const more = useLook('day', { day: d })
+  const list = here && [...new Map([...(more.data ? [...more.data.bills, ...more.data.returns] : []), ...here].map(b => [b.id, b])).values()].sort((a, b) => b.at - a.at)
   return (
     <><Field label={t('Day')} type="date" value={d} max={day()} onChange={v => v && setD(v)} />
-      {list && !list.length && <Empty>{t('No bills on this day.')}</Empty>}
+      <Partial of={more} />
+      {list && !list.length && !more.error && <Empty>{t(more.busy ? 'Looking…' : 'No bills on this day.')}</Empty>}
       <ul className="rows">{list?.map(b => <li key={b.id}><a href={'#/view/' + b.id}><b>{b.no}<small>{timeText(b.at)} · {b.party?.name || t('Walk-in')} · {MODES(t).find(m => m[0] === b.mode)?.[1]}</small></b><span>{b.billId && '−'}{rupees(b.total)}</span></a></li>)}</ul></>
   )
 }
@@ -145,8 +180,9 @@ export function BillView({ arg }) {
   const notes = useLiveQuery(() => db.returns.where('billId').equals(arg).toArray(), [arg])
   const [returning, setReturning] = useState(false)
   const me = useMe()
+  const more = useLook('bill', { id: arg }) // also brings returns made on other phones
   const by = useLiveQuery(async () => (b?.by ? (await db.users.get(b.by))?.name : ''), [b?.by])
-  if (!b) return null
+  if (!b) return more.linked ? <><Partial of={more} />{!more.error && <Empty>{t(more.busy ? 'Looking…' : 'That bill wasn’t found.')}</Empty>}</> : null
   return (
     <>
       <Paper b={b} />

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, getKv } from '../db.js'
+import { everything } from '../sync.js'
 import { backupDone, changeSettings, importAll, noteImport, openBackup, Problem, receive, removePlace, saveItem, savePlace, sealedBackup, setBackupPassword } from '../ops.js'
 import { gstinOk, placeCode, STATES } from '../core/codes.js'
 import { day, rupees, toPaise, toQty, UNITS } from '../core/num.js'
@@ -104,7 +105,7 @@ export function Data() {
   const [choosing, setChoosing] = useState(false)
   const backup = () => run(async () => {
     // Plain text is a kind of file that phones agree to share.
-    const name = `godown-backup-${day()}.txt`, text = JSON.stringify(await sealedBackup())
+    const name = `godown-backup-${day()}.txt`, text = JSON.stringify(await sealedBackup(linked ? await everything() : null))
     const file = new File([text], name, { type: 'text/plain' })
     if (/Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
       try { await navigator.share({ files: [file] }); return await backupDone() } catch (e) { if (e.name === 'AbortError') return }
@@ -159,7 +160,7 @@ export function Data() {
   return (
     <>
       <h2>{t('Backup')}</h2>
-      <p className="hint">{linked ? t('The server keeps a copy of everything and a daily backup on its computer. Save one here too now and then, in case that computer is lost.') : t('Everything is stored on this phone only. If the phone is lost, only a backup brings it back. Save one to Google Drive every day.')}</p>
+      <p className="hint">{linked ? t('The shop’s computer has the only full copy, and its daily backups are on it too. This saves everything from there to a file. Do it every day, in case that computer is lost.') : t('Everything is stored on this phone only. If the phone is lost, only a backup brings it back. Save one to Google Drive every day.')}</p>
       <p className="sum"><span>{t('Last backup')}</span><strong>{last ? dateText(last) : t('Never')}</strong></p>
       <button type="button" className="btn main" disabled={busy || sealed === undefined} onClick={sealed ? backup : () => setChoosing(true)}>{t('Back up now')}</button>
       {sealed && <button type="button" className="btn" onClick={() => setChoosing(true)}>{t('Change the backup password')}</button>}

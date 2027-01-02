@@ -24,24 +24,40 @@ OWNER = {"id": "own", "name": "Asha", "owner": True, "active": True, "can": [], 
 
 class Phone:
     def __init__(self, client, made):
-        self.client, self.made, self.cursor, self.sessions = client, made, 0, {}
+        self.client, self.made, self.cursor, self.sessions, self.scope, self.me, self.has = client, made, 0, {}, "", "", {}
         if "session" in made:
-            self.sessions["own"] = made["session"]
+            self.sessions["own"], self.me = made["session"], "own"
 
     def post(self, path, **body):
         return self.client.post("/api/" + path, json=body, headers={"Authorization": "Bearer " + self.made["token"]})
 
     def sync(self, *changes):
-        r = self.post("sync", cursor=self.cursor, changes=list(changes), sessions=self.sessions)
-        assert r.status_code == 200, r.text
-        self.cursor = r.json()["cursor"]
-        return r.json()
+        """One exchange after another, as the app does, until there is nothing more. `has` is what the phone then holds."""
+        answers, rows, changes = [], [], list(changes)
+        while True:
+            r = self.post("sync", cursor=self.cursor, scope=self.scope, me=self.me, changes=changes, sessions=self.sessions)
+            assert r.status_code == 200, r.text
+            got = r.json()
+            self.cursor, self.scope, changes = got["cursor"], got["scope"], []
+            if got.get("replace"):
+                self.has, rows = {}, []
+            for x in got["rows"]:
+                self.has.pop((x["t"], x["id"]), None) if x["row"] is None else self.has.update({(x["t"], x["id"]): x["row"]})
+            answers, rows = answers + got["answers"], rows + got["rows"]
+            if not got["more"]:
+                return {"answers": answers, "rows": rows, "known": got["known"]}
+
+    def ids(self, t):
+        return {id for (table, id) in self.has if table == t}
 
     def signin(self, user, pin):
         r = self.post("signin", user=user, pin=pin)
         if r.status_code == 200:
-            self.sessions[user] = r.json()["session"]
+            self.sessions[user], self.me = r.json()["session"], user
         return r
+
+    def look(self, kind, **ask):
+        return self.post("look", ask={"kind": kind, **ask}, me=self.me, session=self.sessions.get(self.me, ""))
 
 
 def edit(t, id, by="own", updated=10, **row):
@@ -50,7 +66,8 @@ def edit(t, id, by="own", updated=10, **row):
 
 
 def fact(t, id, **row):
-    return {"t": t, "id": id, "by": "ravi", "at": 5, "row": {"id": id, "at": 5, **row}}
+    at = row.pop("at", g.now() - 1000)
+    return {"t": t, "id": id, "by": "ravi", "at": at, "row": {"id": id, "at": at, **row}}
 
 
 @pytest.fixture
@@ -88,14 +105,15 @@ def test_setup_can_be_retried_until_records_arrive_and_then_closes(tmp_path):
     assert client.post("/api/setup", json=body).status_code == 409
 
 
-def test_a_second_phone_gets_everything_and_its_own_prefix(shop):
+def test_a_new_phone_gets_names_only_until_someone_signs_in(shop):
     client, _, first = shop
-    first.sync(fact("bills", "b1", no="A2627-00001", total=900))
+    first.sync(fact("bills", "b1", no="A2627-00001", total=900, by="own"), edit("items", "i", name="Soap", price=10, cost=8), edit("parties", "p", kind="customer", name="Gita"))
     second, code = add(shop)
     assert second.made["series"] != first.made["series"]
-    rows = second.sync()["rows"]
-    assert {r["id"] for r in rows} == {"own", "settings", "ravi", "b1"}
-    assert "secret" not in str(rows) and "hash" not in str(rows)
+    second.sync()
+    assert set(second.has) == {("users", "own"), ("users", "ravi"), ("kv", "settings"), ("kv", "likely")}
+    assert second.has["users", "ravi"]["can"] == []
+    assert "secret" not in str(second.has) and "hash" not in str(second.has)
     assert client.post("/api/join", json={"code": code, "device": "again"}).status_code == 403
 
 
@@ -119,7 +137,8 @@ def test_the_newest_edit_wins_and_the_loser_is_told(shop):
     answer = second.sync(edit("items", "i", updated=100, price=10))["answers"][0]
     assert answer["why"] == "older" and answer["row"]["price"] == 20
     second.sync(edit("items", "i", updated=300, price=30))
-    assert [r["row"]["price"] for r in first.sync()["rows"] if r["id"] == "i"] == [30]
+    first.sync()
+    assert first.has["items", "i"]["price"] == 30
     far = int(time.time() * 1000) + 10**10
     second.sync(edit("items", "i", updated=far, price=40))
     assert store.get("items", "i")["updated"] < far
@@ -212,8 +231,10 @@ def test_nothing_works_without_a_token_and_junk_is_refused(shop):
 def test_places_can_be_removed_everywhere(shop):
     _, _, first = shop
     second, _ = add(shop)
+    second.signin("ravi", "1234")
     first.sync(edit("places", "a1", code="A1"))
     second.sync()
+    assert second.ids("places") == {"a1"}
     first.sync({"t": "places", "id": "a1", "by": "own", "at": 99, "row": None})
     assert second.sync()["rows"] == [{"t": "places", "id": "a1", "row": None}]
 
@@ -236,7 +257,8 @@ def test_daily_backup_is_whole_and_old_ones_go(shop):
 def test_many_records_arrive_in_pages(shop):
     _, _, first = shop
     second, _ = add(shop)
-    first.sync(*[fact("moves", f"m{i}", qty=1) for i in range(1500)])
-    one, two = second.sync(), second.sync()
-    assert one["more"] and not two["more"]
-    assert len(one["rows"]) + len(two["rows"]) == 1500 + 3
+    second.signin("ravi", "1234")
+    second.sync()
+    first.sync(*[edit("items", f"i{i}", name="x", price=1) for i in range(1500)])
+    second.sync()
+    assert len(second.ids("items")) == 1500

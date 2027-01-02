@@ -3,8 +3,11 @@ import Dexie from 'dexie'
 /*
  * `moves` is the truth: an append-only list of every change in stock. `stock` is a running
  * total of it, kept in the same transaction, and can always be rebuilt. Bills, returns,
- * receipts and ledger lines are never edited either. That is what lets phones merge in
- * phase 2: records made on two phones never collide.
+ * receipts and ledger lines are never edited either. That is what lets phones merge:
+ * records made on two phones never collide.
+ *
+ * A phone that shares its shop holds only some of the records, so there the server adds up
+ * `stock` and `dues` (what each customer owes), and the phone adds what it hasn't sent yet.
  */
 export const db = new Dexie('godown')
 db.version(1).stores({
@@ -28,7 +31,9 @@ db.version(2).stores({
   log: 'id, at, by',
   cash: 'id, at, day, kind',
 })
-export const TABLES = db.tables.map(t => t.name).filter(t => t !== 'outbox')
+db.version(3).stores({ dues: 'id' })
+// Not in backups: `outbox` is this phone's own, and `dues` can be added up from the ledger.
+export const TABLES = db.tables.map(t => t.name).filter(t => !['outbox', 'dues'].includes(t))
 
 /*
  * When this phone shares its shop through a server, every change also leaves a note in `outbox`, in the
@@ -48,6 +53,8 @@ for (const t of SHARED) {
   db.table(t).hook('updating', (_, id, __, trans) => { note(t, id, trans) })
   db.table(t).hook('deleting', (id, _, trans) => { note(t, id, trans) })
 }
+/** Records of one kind made here that the server doesn't have yet. */
+export const unsent = async t => (await db.table(t).bulkGet((await db.outbox.toArray()).filter(o => o.t === t).map(o => o.id))).filter(Boolean)
 /** The time of an edit: always later than the last one, even if this phone's clock is behind. */
 export const stamp = old => Math.max(Date.now(), (old?.updated || 0) + 1)
 

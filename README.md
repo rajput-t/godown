@@ -25,7 +25,7 @@ Your items, bills and customers stay on your phone and are never sent to the web
 - **Accounts (optional):** a PIN for each person, with only the activities you allow, and a record of who did what.
 - **Profit, roughly,** for each month, after expenses, and sales by person.
 - **Warnings** for low stock, expiry dates, and goods sold but never recorded as received.
-- **Several phones (optional)** sharing one shop, each still working when cut off.
+- **Several phones (optional)** sharing one shop, each still working when cut off. Each holds only what its person may see and will probably need.
 - **Backups locked with a password.**
 - English and Hindi, light and dark, and CSV import. With accounts on, each person has their own language and colours.
 
@@ -57,7 +57,7 @@ Records belong to the web address they were made on. Move records between addres
 - `src/core/` holds the arithmetic: GST, quantities, bill numbers, barcodes and reports. Money is whole paise and quantities are whole thousandths, so nothing drifts.
 - `src/ops.js` holds every action that changes records. Each runs in one transaction: it all happens or none of it does. The same transaction checks that the signed-in person may do it.
 - `src/users.js` holds accounts, PINs and the activity log. `src/core/crypto.js` holds the encryption.
-- `src/sync.js` sends and fetches changes. `server/godown_server.py` is the whole server.
+- `src/sync.js` sends and fetches changes. `server/godown_server.py` is the server, `server/compartments.py` decides what each phone may hold, and `server/guess.py` predicts what it will need.
 - Stock is an append-only list of movements with a running total beside it. Bills are never edited; a return makes a credit note. This is what lets several phones merge their records.
 - A sale is never blocked by a wrong stock figure. It goes below zero, shows as a warning, and settles when the delivery is recorded.
 
@@ -82,7 +82,24 @@ It prints its address and a setup code.
 
 For phones outside the shop's Wi-Fi, run it without `--lan` and put a tunnel with a real certificate in front, such as Tailscale (`tailscale serve 8790`) or Cloudflare Tunnel. Step 1 isn't needed then.
 
-Records are in `server/data/godown.db`. A checked copy is made every day in `server/data/backups`, and the last 30 are kept. Those are on the same computer, so also save a locked backup from the owner's phone somewhere else.
+### What each phone holds
+
+The server sends a phone only what the person signed in on it is allowed, and everything else stays on the shop's computer. Before anyone signs in, a phone has only people's names and the shop's details.
+
+| The person can | Their phone holds | They can look up |
+| --- | --- | --- |
+| Make bills | Price list without costs, stock, up to 80 likely customers, their own bills of 3 days | A customer by name or number, their own older bills |
+| Handle credit | The same list, up to 150 likely customers with what they owe, suppliers | Any customer or supplier, and their bills |
+| Work with stock | Price list with costs, stock, suppliers' names | The history of an item |
+| Take returns | Everyone's bills of 3 days | Any bill |
+| See money | Everyone's bills of 3 days, the cash book | Any month's reports, the cash drawer |
+| Everything (owner) | All of the above | Every record |
+
+Which customers are likely is worked out on the shop's computer from half a year of bills: how often someone comes, on which weekday, at what time of the month, and how long since their last visit. The same history suggests the next items on a bill. Nothing is sent outside the shop. To see how well it guesses for your shop: `server/.venv/Scripts/python server/backtest.py --data server/data`.
+
+Without the server, a phone can still bill any item, but can't look anything up. Reports always need the server.
+
+Records are in `server/data/godown.db`. A checked copy is made every day in `server/data/backups`, and the last 30 are kept. Those are on the same computer, and **no phone has a full copy any more**, so save a locked backup from the owner's phone every day too. It fetches every record first.
 
 ## Accounts
 
@@ -105,7 +122,7 @@ These are starting points; any mix works. Only the owner has settings, backups, 
 - **Records stay on the phone.** The published page carries a content security policy that stops it from contacting any other site. A bill or reminder leaves only when you send it yourself.
 - **Backups** are encrypted with AES-256-GCM. The key is made from your password with PBKDF2-SHA256 (600,000 rounds). The phone keeps a key that can't be read back out, so daily backups don't ask for the password. **A forgotten password can't be recovered.** Backups made before this version aren't encrypted; they still open, and are best deleted once you have a new one.
 - **PINs** are stored only as salted PBKDF2 hashes. After five wrong tries there is a wait, which grows to 15 minutes.
-- **What accounts don't do.** They keep people to their own work inside the app. The records on the phone itself aren't encrypted, so someone who can unlock the phone and connect it to a computer can get past a PIN. Keep the phone's screen lock on.
+- **What accounts don't do.** On a phone working alone, they keep people to their own work inside the app and no more. On phones that share a shop, the server also keeps the other records off the phone. What is on a phone isn't encrypted, so someone who can unlock the phone and connect it to a computer can get past a PIN. Keep the phone's screen lock on.
 - **The server** checks PINs and permissions itself and stores only hashes of phone tokens. Lost phone: remove it under **Several phones**, and it locks the next time it is online.
 - CSV files and printed bills are not encrypted.
 

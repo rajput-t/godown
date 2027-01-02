@@ -156,7 +156,7 @@ export async function signIn(id, pin) {
     await db.transaction('rw', TABLES, async () => {
       await setKv('session:' + id, token)
       await keepPin(id, secret, Math.max(at, u.pinAt || 0))
-      await db.outbox.filter(o => o.held && o.by === id).modify({ held: 0 })
+      await db.outbox.filter(o => o.held === 1 && o.by === id).modify({ held: 0 })
     })
     here = false
   } catch (e) { if (!(e instanceof Offline)) throw e }

@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.js'
+import { itemsNow } from '../core/likely.js'
+import { Partial, useLikely, useLook } from '../look.jsx'
 import { archiveItem, saveItem, writeOff } from '../ops.js'
 import { plain, qtyText, rupees, toPaise, toQty } from '../core/num.js'
 import { pct, RATES } from '../core/gst.js'
@@ -66,16 +68,23 @@ export function Items() {
   const [adding, setAdding] = useState(false)
   const [limit, setLimit] = useState(100)
   const totals = useLiveQuery(async () => { const m = new Map(); await db.stock.each(s => m.set(s.itemId, (m.get(s.itemId) || 0) + s.qty)); return m }, [])
-  if (!items || !totals) return null
-  const list = items.filter(i => matches(i, q))
+  const likely = useLikely()
+  const [all, setAll] = useState(false)
+  if (!items || !totals || likely === undefined) return null
+  // In a long list, start with what is likely to be wanted now.
+  const now = items.length > 50 && !q.trim() && !all ? itemsNow(likely, new Date().getHours()).map(id => items.find(i => i.id === id)).filter(Boolean) : []
+  const short = now.length >= 8
+  const list = short ? now : items.filter(i => matches(i, q))
   return (
     <>
       <div className="search"><input value={q} onChange={e => setQ(e.target.value)} placeholder={t('Name or barcode')} aria-label={t('Name or barcode')} /></div>
       {me.can('items') && <button type="button" className="btn" onClick={() => setAdding(true)}>{t('Add an item')}</button>}
+      {short && <h2>{t('Likely now')}</h2>}
       {!list.length && <Empty>{t(items.length ? 'Nothing matches.' : 'No items yet.')}</Empty>}
       <ul className="rows">{list.slice(0, limit).map(i => { const n = totals.get(i.id) || 0; return (
         <li key={i.id}><a href={'#/item/' + i.id}><b>{i.name}<small>{i.local || i.category}</small></b>
           <span>{rupees(i.price)}<small className={n < 0 ? 'bad-text' : n <= i.reorder && i.reorder ? 'warn-text' : ''}>{qtyText(n, i.unit)}</small></span></a></li>) })}</ul>
+      {short && <button type="button" className="btn" onClick={() => setAll(true)}>{t('Show all {n} items', { n: items.length })}</button>}
       {list.length > limit && <button type="button" className="btn" onClick={() => setLimit(limit + 200)}>{t('Show more')}</button>}
       {adding && <ItemSheet onClose={() => setAdding(false)} onSaved={i => { setAdding(false); go('item/' + i.id) }} />}
     </>
@@ -90,12 +99,15 @@ export function ItemPage({ arg }) {
   const me = useMe()
   const item = useLiveQuery(() => db.items.get(arg), [arg])
   const stock = useLiveQuery(() => db.stock.where('itemId').equals(arg).toArray(), [arg])
-  const moves = useLiveQuery(async () => (await db.moves.where('itemId').equals(arg).sortBy('at')).reverse().slice(0, 30), [arg])
+  const here = useLiveQuery(async () => (await db.moves.where('itemId').equals(arg).sortBy('at')).reverse().slice(0, 30), [arg])
+  const history = me.can('stock', 'items', 'money')
+  const more = useLook('item', { id: arg }, history)
   const places = new Map(usePlaces()?.map(p => [p.id, p.code]))
   const [editing, setEditing] = useState(false)
   const [waste, setWaste] = useState(null)
   const [run] = useAction()
-  if (!item || !stock || !moves) return null
+  if (!item || !stock || !here) return null
+  const moves = [...new Map([...(more.data?.moves || []), ...here].map(m => [m.id, m])).values()].sort((a, b) => b.at - a.at).slice(0, 30)
   const total = stock.reduce((a, s) => a + s.qty, 0)
   const where = id => places.get(id) || t('No place')
   const archive = () => run(async () => { await archiveItem(item.id, !item.archived); if (!item.archived) go('items') })
@@ -111,8 +123,9 @@ export function ItemPage({ arg }) {
       {!stock.length && <Empty>{t('None in stock.')}</Empty>}
       <ul className="rows">{stock.map(s => <li key={s.k}><div><b>{where(s.placeId)}{s.exp && <small>{t('Expires {d}', { d: dateText(s.exp) })}</small>}</b>
         <span className={s.qty < 0 ? 'bad-text' : ''}>{qtyText(s.qty, item.unit)}</span>{s.qty > 0 && me.can('stock') && <button type="button" className="small" onClick={() => setWaste(s)}>{t('Write off')}</button>}</div></li>)}</ul>
-      <h2>{t('History')}</h2>
-      <ul className="rows">{moves.map(m => <li key={m.id}><div><b>{t(KINDS[m.type])}{m.reason && ` (${t(m.reason)})`}<small>{new Date(m.at).toLocaleDateString('en-IN')} {timeText(m.at)} · {where(m.placeId)}</small></b><span>{m.qty > 0 && '+'}{qtyText(m.qty, item.unit)}</span></div></li>)}</ul>
+      {history && <h2>{t('History')}</h2>}
+      <Partial of={more} />
+      {history && <ul className="rows">{moves.map(m => <li key={m.id}><div><b>{t(KINDS[m.type])}{m.reason && ` (${t(m.reason)})`}<small>{new Date(m.at).toLocaleDateString('en-IN')} {timeText(m.at)} · {where(m.placeId)}</small></b><span>{m.qty > 0 && '+'}{qtyText(m.qty, item.unit)}</span></div></li>)}</ul>}
       {editing && <ItemSheet start={item} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} />}
       {waste && <WasteSheet row={waste} item={item} onClose={() => setWaste(null)} />}
     </>

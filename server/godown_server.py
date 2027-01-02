@@ -15,6 +15,9 @@ Two kinds of record:
 
 A phone is linked with a one-time code and then holds a random token. Only hashes of tokens are
 stored. PIN hashes are kept here and are never sent to a phone.
+
+A phone gets back only what the person signed in on it may see, and of that only what they are likely to
+need. compartments.py holds both rules.
 """
 
 from __future__ import annotations
@@ -36,10 +39,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, Header, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import compartments as parts
+
 FACTS = {"bills", "returns", "receipts", "ledger", "moves", "log", "cash"}
+COUNTED = {"moves": "qty", "ledger": "amount"}  # the server adds these up
 # Who may make each edit: any one of these activities, or the owner.
 EDITS = {"items": {"items", "stock"}, "places": {"stock"}, "parties": {"khata", "bill", "stock"}, "users": set(), "kv": set()}
 PAGE = 1000
@@ -133,7 +140,11 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
-        self.db.executescript(SCHEMA)
+        self.db.executescript(SCHEMA + parts.INDEXES)
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            with self.tx():
+                parts.rebuild(self)
+                self.db.execute("PRAGMA user_version=1")
 
     @contextmanager
     def tx(self):
@@ -266,8 +277,13 @@ def permitted(store: Store, tbl: str, id: str, row: dict | None, user: dict) -> 
         return False
     if row is None:
         return None if tbl == "places" else False
+    old = store.body(tbl, id)
     if tbl == "parties" and not (owner or "khata" in can):
-        row = {**row, "limit": (store.body("parties", id) or {}).get("limit", 0)}
+        # Their phone may hold only part of this record, so the rest is kept.
+        row = {**(old or {}), **row, "limit": (old or {}).get("limit", 0)}
+    if tbl == "items" and not (owner or "items" in can):
+        # Receiving a delivery changes the cost, and nothing else.
+        return {**old, "cost": row.get("cost", old.get("cost", 0)), "updated": row.get("updated")} if old else False
     return row
 
 
@@ -278,10 +294,13 @@ def take(store: Store, device: sqlite3.Row, change: Any, users: dict[str, dict |
     if not isinstance(id, str) or not 0 < len(id) <= 80 or not (row is None or isinstance(row, dict)):
         return bad
     if tbl in FACTS:
-        if row is None or row.get("id") != id or not isinstance(row.get("at"), (int, float)):
+        if row is None or row.get("id") != id or not isinstance(row.get("at"), (int, float)) or (tbl in COUNTED and not isinstance(row.get(COUNTED[tbl]), int)):
             return bad
         if not store.get(tbl, id):
-            store.put(tbl, id, int(row["at"]), device["id"], {**row, "device": device["id"]})
+            full = parts.complete(store, tbl, row)
+            # A record that was completed here goes back to the phone it came from, if its person may see it.
+            store.put(tbl, id, int(row["at"]), device["id"] if full is row else "", {**full, "device": device["id"]})
+            parts.add_up(store, tbl, full, device["id"])
         return None
     if tbl not in EDITS or (row is not None and row.get("k" if tbl == "kv" else "id") != id):
         return bad
@@ -299,6 +318,8 @@ def take(store: Store, device: sqlite3.Row, change: Any, users: dict[str, dict |
     if old and old["updated"] > stamp:
         return {"t": tbl, "id": id, "why": "older", "row": json.loads(old["body"]) if old["body"] else None, "known": True}
     store.put(tbl, id, stamp, device["id"], allowed)
+    if tbl == "parties" and not old:
+        parts.add_customer(store, id, allowed.get("kind"))
     if tbl == "users" and not allowed["active"]:
         store.db.execute("DELETE FROM sessions WHERE user=?", (id,))
     return None
@@ -307,8 +328,10 @@ def take(store: Store, device: sqlite3.Row, change: Any, users: dict[str, dict |
 def create_app(data: Path, dist: Path, certificate: Path | None = None) -> FastAPI:
     store = Store(data)
     throttle = Throttle()
+    history = parts.History(store)
     app = FastAPI(title="Godown server", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     with store.tx() as db:
         if not store.ready and not db.execute("SELECT 1 FROM codes WHERE kind='setup'").fetchone():
             db.execute("INSERT INTO codes VALUES ('setup', ?, 0)", (new_code(),))
@@ -351,7 +374,7 @@ def create_app(data: Path, dist: Path, certificate: Path | None = None) -> FastA
                 raise Refuse("This server already has a shop. Join it with a code from the owner’s phone.", 409)
             use_code("setup", code)
             with store.tx() as db:
-                for table in ("devices", "sessions", "pins", "records"):
+                for table in ("devices", "sessions", "pins", "records", "plans"):
                     db.execute(f"DELETE FROM {table}")
                 made = store.add_device(device, series if re.fullmatch(r"[A-Z]{1,3}", series) else "")
                 for p in pins:
@@ -421,9 +444,16 @@ def create_app(data: Path, dist: Path, certificate: Path | None = None) -> FastA
             throttle.right("pin:" + owner["id"])
             return {"at": at, "owner": owner["id"], "session": store.new_session(owner["id"], device["id"])}
 
+    def signed_in(device: str) -> set[str]:
+        return {r["user"] for r in store.db.execute("SELECT user FROM sessions WHERE device=? AND until>?", (device, now()))}
+
     @app.post("/api/sync")
-    def sync(cursor: int = Body(), changes: list = Body(), sessions: dict = Body(), authorization: str | None = Header(None)):
-        """Take what this phone recorded and hand back what others did since `cursor`."""
+    def sync(cursor: int = Body(), changes: list = Body(), sessions: dict = Body(), me: str = Body(""), scope: str = Body(""), authorization: str | None = Header(None)):
+        """
+        Take what this phone recorded, and hand back what others did since `cursor` that the person on it may
+        see. When what the phone should hold is different (`scope`), it gets the whole of it instead, but only
+        once it has nothing left to send: it then drops the rest.
+        """
         if len(changes) > 2000:
             raise Refuse("The server didn’t understand that.", 413)
         with store.tx() as db:
@@ -434,13 +464,47 @@ def create_app(data: Path, dist: Path, certificate: Path | None = None) -> FastA
                 person = store.session_user(token if isinstance(token, str) else "", device["id"])
                 users[id] = person if person and person["id"] == id else None
             answers = [a for a in (take(store, device, c, users) for c in changes) if a]
+            # Read again: one of these changes may have been to the person's own account.
+            person = store.session_user(sessions.get(me), device["id"]) if me and isinstance(sessions.get(me), str) else None
+            who = parts.Person(person) if person and person["id"] == me else None
+            wanted, held = parts.current(store, history, device["id"], who) if scope or not changes else (None, {"parties": [], "bills": []})
+            here = signed_in(device["id"])
+            for a in answers:
+                # A refusal says what the record is now, so it must not show more than the phone may have.
+                if a.get("known"):
+                    seen = parts.view(store, a["t"], a["id"], a["row"], who, held, here)
+                    a["known"], a["row"] = seen is not False, seen or None
+            base = {"answers": answers, "known": bool(who)}
+            if scope != wanted:
+                if changes:
+                    return {**base, "cursor": cursor, "scope": scope, "more": True, "rows": []}
+                last = db.execute("SELECT coalesce(max(seq),0) FROM records").fetchone()[0]
+                return {**base, "cursor": last, "scope": wanted, "more": False, "replace": True, "rows": parts.holding(store, who, held, here)}
             rows = db.execute("SELECT * FROM records WHERE seq>? ORDER BY seq LIMIT ?", (cursor, PAGE)).fetchall()
-            return {
-                "cursor": rows[-1]["seq"] if rows else cursor, "more": len(rows) == PAGE, "answers": answers,
+            out = []
+            for r in rows:
                 # A phone's own facts are not sent back to it. Edits are, because they may have been adjusted.
-                "rows": [{"t": r["tbl"], "id": r["id"], "row": json.loads(r["body"]) if r["body"] else None}
-                         for r in rows if not (r["tbl"] in FACTS and r["device"] == device["id"])],
-            }
+                if r["tbl"] in FACTS and r["device"] == device["id"]:
+                    continue
+                seen = parts.view(store, r["tbl"], r["id"], json.loads(r["body"]) if r["body"] else None, who, held, here)
+                if seen is not False:
+                    out.append({"t": r["tbl"], "id": r["id"], "row": seen})
+            return {**base, "cursor": rows[-1]["seq"] if rows else cursor, "scope": scope, "more": len(rows) == PAGE, "rows": out}
+
+    @app.post("/api/look")
+    def look(ask: dict = Body(), me: str = Body(), session: str = Body(), authorization: str | None = Header(None)):
+        """Something that isn't on the phone."""
+        with store.tx():
+            device = store.device(authorization)["id"]
+            person = store.session_user(session, device)
+            if not person or person["id"] != me:
+                raise Refuse("Sign in again while the phone is online.", 401)
+            try:
+                return parts.look(store, history, device, parts.Person(person), signed_in(device), ask)
+            except parts.NotAllowed:
+                raise Refuse("Your account can’t do this. Ask the owner.", 403) from None
+            except (TypeError, ValueError):
+                raise Refuse("The server didn’t understand that.") from None
 
     @app.post("/api/phones")
     def phones(session: str = Body(), remove: str = Body(""), authorization: str | None = Header(None)):
@@ -450,7 +514,10 @@ def create_app(data: Path, dist: Path, certificate: Path | None = None) -> FastA
             if remove and remove != me:
                 db.execute("UPDATE devices SET removed=1 WHERE id=?", (remove,))
                 db.execute("DELETE FROM sessions WHERE device=?", (remove,))
-            return {"phones": [{"id": r["id"], "name": r["name"], "series": r["series"], "seen": r["seen"], "here": r["id"] == me}
+                db.execute("DELETE FROM plans WHERE device=?", (remove,))
+            plans = {r["device"]: (r["user"], sum((store.body("parties", p) or {}).get("kind") == "customer" for p in json.loads(r["body"])["parties"])) for r in db.execute("SELECT * FROM plans")}
+            return {"phones": [{"id": r["id"], "name": r["name"], "series": r["series"], "seen": r["seen"], "here": r["id"] == me,
+                                "user": plans.get(r["id"], ("", 0))[0], "customers": plans.get(r["id"], ("", 0))[1]}
                                for r in db.execute("SELECT * FROM devices WHERE removed=0 ORDER BY made")]}
 
     if certificate:

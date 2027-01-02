@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.js'
+import { Partial, useLook } from '../look.jsx'
 import { ACTIVITIES, changeMyPin, LOG, newRecovery, recover, ROLES, saveUser, setUpOwner, signIn, signOut, switchAccounts } from '../users.js'
 import { useLink } from './phones.jsx'
 import { need } from '../core/problem.js'
@@ -173,12 +174,15 @@ export function Activity() {
   const [who, setWho] = useState('all')
   const [limit, setLimit] = useState(100)
   const people = useLiveQuery(() => db.users.toArray(), [])
-  const list = useLiveQuery(() => (who === 'all' ? db.log.orderBy('at').reverse() : db.log.orderBy('at').reverse().filter(l => l.by === who)).limit(limit).toArray(), [who, limit])
-  if (!people || !list) return null
+  const more = useLook('log', { who, limit })
+  const here = useLiveQuery(() => (who === 'all' ? db.log.orderBy('at').reverse() : db.log.orderBy('at').reverse().filter(l => l.by === who)).limit(limit).toArray(), [who, limit])
+  if (!people || !here) return null
+  const list = more.data?.log || here
   const name = id => people.find(p => p.id === id)?.name || t('No account')
   return (
     <>
       {people.length > 0 && <Select label={t('Person')} value={who} onChange={setWho} options={[['all', t('Everyone')], ...people.map(p => [p.id, p.name])]} />}
+      <Partial of={more} />
       {!list.length && <Empty>{t('Nothing yet.')}</Empty>}
       <ul className="rows">{list.map(l => <li key={l.id}><div><b>{t(LOG[l.kind])}<small>{l.note}</small></b><span>{name(l.by)}<small>{new Date(l.at).toLocaleDateString('en-IN')} {timeText(l.at)}</small></span></div></li>)}</ul>
       {list.length === limit && <button type="button" className="btn" onClick={() => setLimit(limit + 200)}>{t('Show more')}</button>}
