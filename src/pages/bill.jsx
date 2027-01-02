@@ -2,10 +2,10 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.js'
 import { makeBill, priceCart, returnBill, returnedSoFar } from '../ops.js'
-import { amount, day, plain, qtyText, rupees, toPaise, toQty } from '../core/num.js'
+import { addDays, amount, day, plain, qtyText, rupees, toPaise, toQty } from '../core/num.js'
 import { pct } from '../core/gst.js'
 import { STATES } from '../core/codes.js'
-import { Choice, dateText, Empty, Field, go, Select, Sheet, Stepper, timeText, toast, useAction, useDraft, useShop, useT, waLink } from '../ui.jsx'
+import { Choice, dateText, Empty, Field, go, Select, Sheet, Stepper, timeText, toast, useAction, useDraft, useMe, useShop, useT, waLink } from '../ui.jsx'
 import { ScanBox } from '../scan.jsx'
 import { PartySheet } from './people.jsx'
 import { Qr } from './qr.jsx'
@@ -16,6 +16,8 @@ const MODES = t => [['cash', t('Cash')], ['upi', 'UPI'], ['card', t('Card')], ['
 export function Bill() {
   const t = useT()
   const shop = useShop()
+  const me = useMe()
+  const quick = useQuick()
   const [cart, setCart] = useDraft('cart', EMPTY)
   const [held, setHeld] = useDraft('held', [])
   const [edit, setEdit] = useState(null)
@@ -36,13 +38,14 @@ export function Bill() {
       {held.length > 0 && <div className="chips">{held.map((h, i) => <button type="button" key={i} onClick={() => { setHeld([...held.filter(x => x !== h), ...(cart.lines.length ? [cart] : [])]); setCart(h) }}>
         {t('Held, items: {n}', { n: h.lines.length })}, {h.lines[0].name}</button>)}</div>}
       <ScanBox onItem={add} />
+      {quick?.length > 0 && <div className="chips" role="group" aria-label={t('Often sold without a barcode')}>{quick.map(i => <button type="button" key={i.id} onClick={() => add(i, 1000)}>{i.name}</button>)}</div>}
       {!cart.lines.length && <Empty>{t('Scan the first item. Tap a line to change its weight or price.')}</Empty>}
       <ul className="rows lines">{cart.lines.map(l => <li key={l.itemId}><div>
         <button type="button" className="name" onClick={() => setEdit(l.itemId)}><b>{l.name}</b><small>{rupees(l.price)}/{l.unit} · <strong>{rupees(amount(l.price, l.qty))}</strong></small></button>
         <Stepper qty={l.qty} unit={l.unit} name={l.name} onChange={qty => (qty ? setLine(l.itemId, { qty }) : drop(l.itemId))} /></div></li>)}</ul>
       {cart.lines.length > 0 && <>
         <div className="two"><button type="button" className="btn" onClick={() => { setHeld([...held, cart]); setCart(EMPTY) }}>{t('Hold this bill')}</button>
-          <button type="button" className="btn" onClick={() => setPaying('discount')}>{t('Discount')}{cart.discount > 0 && ' ' + rupees(cart.discount)}</button></div>
+          <button type="button" disabled={!me.can('discount')} className="btn" onClick={() => setPaying('discount')}>{t('Discount')}{cart.discount > 0 && ' ' + rupees(cart.discount)}</button></div>
         <div className="dock"><button type="button" className="btn main" onClick={() => setPaying('pay')}>{t('Take payment')}<b>{rupees(sums.total)}</b></button></div>
       </>}
       {line && <EditLine key={edit} line={line} onClose={() => setEdit(null)} onDrop={() => { drop(edit); setEdit(null) }} onSave={p => { setLine(edit, p); setEdit(null) }} />}
@@ -52,8 +55,17 @@ export function Bill() {
   )
 }
 
+/** Loose goods can't be scanned off the packet, so the ones sold most in the last month get a button. */
+const useQuick = () => useLiveQuery(async () => {
+  const n = new Map()
+  for (const b of await db.bills.where('day').aboveOrEqual(addDays(day(), -30)).reverse().limit(300).toArray()) for (const l of b.lines) n.set(l.itemId, (n.get(l.itemId) || 0) + 1)
+  const items = (await db.items.bulkGet([...n.keys()])).filter(i => i && !i.archived && i.codes[0]?.startsWith('I:'))
+  return items.sort((a, b) => n.get(b.id) - n.get(a.id)).slice(0, 8)
+}, [])
+
 function EditLine({ line, onClose, onSave, onDrop }) {
   const t = useT()
+  const fixed = !useMe().can('discount')
   const [qty, setQty] = useState(line.unit === 'pc' ? String(line.qty / 1000) : '')
   const [worth, setWorth] = useState('')
   const [price, setPrice] = useState(plain(line.price))
@@ -64,7 +76,7 @@ function EditLine({ line, onClose, onSave, onDrop }) {
     <Sheet title={line.name} onClose={onClose}><form onSubmit={e => { e.preventDefault(); if (q > 0 && p && !over) onSave({ qty: q, price: p }) }}>
       <div className="two"><Field label={`${t('Quantity')} (${line.unit})`} value={qty} placeholder={String(line.qty / 1000)} onChange={v => { setQty(v); setWorth('') }} inputMode="decimal" autoFocus />
         {line.unit !== 'pc' && <Field label={t('Or worth (₹)')} value={worth} onChange={setWorth} inputMode="decimal" />}</div>
-      <Field label={t('Price per {u} (₹)', { u: line.unit })} value={price} onChange={setPrice} inputMode="decimal" hint={over ? t('Can’t be above the MRP of {m}.', { m: rupees(line.mrp) }) : ''} />
+      <Field label={t('Price per {u} (₹)', { u: line.unit })} value={price} onChange={setPrice} disabled={fixed} inputMode="decimal" hint={over ? t('Can’t be above the MRP of {m}.', { m: rupees(line.mrp) }) : ''} />
       <p className="sum"><span>{q > 0 ? qtyText(q, line.unit) : '–'}</span><strong>{rupees(q > 0 ? amount(p, q) : 0)}</strong></p>
       <button className="btn main" disabled={!(q > 0) || !p || !!over}>{t('Done')}</button><button type="button" className="btn" onClick={onDrop}>{t('Remove from bill')}</button>
     </form></Sheet>
@@ -96,7 +108,7 @@ function PaySheet({ cart, setCart, sums, party, onClose, onDone }) {
       <Choice label={t('Paid by')} value={mode} onChange={m => { setMode(m); setGiven('') }} options={MODES(t)} />
       {mode === 'cash' && <><Field label={t('Cash given (₹)')} value={given} onChange={setGiven} inputMode="decimal" />{g > sums.total && <p className="sum"><span>{t('Change to give')}</span><strong>{rupees(g - sums.total)}</strong></p>}</>}
       {mode === 'upi' && (shop.upi ? <div className="upi"><Qr text={upi} /><p className="hint">{t('Check that the money has arrived before you finish. The app can’t see your bank.')}</p></div> : <p className="hint">{t('Add your UPI ID in Shop settings to show a payment QR here.')}</p>)}
-      {mode === 'credit' && <Field label={t('Paid now (₹)')} value={given} onChange={setGiven} inputMode="decimal" hint={t('{x} goes on the account', { x: rupees(Math.max(0, sums.total - g)) })} />}
+      {mode === 'credit' && <Field label={t('Paid now, in cash (₹)')} value={given} onChange={setGiven} inputMode="decimal" hint={t('{x} goes on the account', { x: rupees(Math.max(0, sums.total - g)) })} />}
       <Select label={t('Customer')} value={cart.partyId} onChange={pick} options={[['', t('Walk-in')], ...people.map(p => [p.id, p.phone ? `${p.name} (${p.phone})` : p.name])]} />
       <button type="button" className="btn" onClick={() => setAdding(true)}>{t('Add a customer')}</button>
       <button type="button" className="btn main" disabled={busy || party === undefined} onClick={() => run(async () => onDone(await makeBill(cart, { mode, received: g })))}>{t('Finish bill')}</button>
@@ -107,8 +119,11 @@ function PaySheet({ cart, setCart, sums, party, onClose, onDone }) {
 
 export function Bills() {
   const t = useT()
+  const me = useMe()
+  // A cashier sees their own bills. Returns and money need everyone's.
+  const all = me.can('return', 'money')
   const [d, setD] = useState(day())
-  const list = useLiveQuery(async () => [...(await db.bills.where('day').equals(d).toArray()), ...(await db.returns.where('day').equals(d).toArray())].sort((a, b) => b.at - a.at), [d])
+  const list = useLiveQuery(async () => [...(await db.bills.where('day').equals(d).toArray()), ...(await db.returns.where('day').equals(d).toArray())].filter(b => all || b.by === me.id).sort((a, b) => b.at - a.at), [d, all, me.id])
   return (
     <><Field label={t('Day')} type="date" value={d} max={day()} onChange={v => v && setD(v)} />
       {list && !list.length && <Empty>{t('No bills on this day.')}</Empty>}
@@ -129,12 +144,15 @@ export function BillView({ arg }) {
   const b = useLiveQuery(async () => (await db.bills.get(arg)) || (await db.returns.get(arg)), [arg])
   const notes = useLiveQuery(() => db.returns.where('billId').equals(arg).toArray(), [arg])
   const [returning, setReturning] = useState(false)
+  const me = useMe()
+  const by = useLiveQuery(async () => (b?.by ? (await db.users.get(b.by))?.name : ''), [b?.by])
   if (!b) return null
   return (
     <>
       <Paper b={b} />
+      {by && <p className="hint noprint">{t('Made by {name}', { name: by })}</p>}
       <div className="two noprint"><button type="button" className="btn" onClick={() => print()}>{t('Print')}</button><a className="btn" href={waLink(b.party?.phone, billText(b, t))} target="_blank" rel="noreferrer">WhatsApp</a></div>
-      {!b.billId && <div className="noprint"><a className="btn main" href="#/bill">{t('Next bill')}</a><button type="button" className="btn" onClick={() => setReturning(true)}>{t('Return items')}</button></div>}
+      {!b.billId && <div className="noprint">{me.can('bill') && <a className="btn main" href="#/bill">{t('Next bill')}</a>}{me.can('return') && <button type="button" className="btn" onClick={() => setReturning(true)}>{t('Return items')}</button>}</div>}
       {notes?.map(n => <a className="notice noprint" key={n.id} href={'#/view/' + n.id}><b>{t('Credit Note')} {n.no}</b><span>{rupees(n.total)}</span></a>)}
       {returning && <ReturnSheet bill={b} onClose={() => setReturning(false)} />}
     </>

@@ -19,7 +19,37 @@ db.version(1).stores({
   receipts: 'id, day, partyId',
   ledger: 'id, at, partyId, docId',
 })
-export const TABLES = db.tables.map(t => t.name)
+db.version(2).stores({
+  bills: 'id, no, day, partyId, at',
+  returns: 'id, no, day, billId, at',
+  users: 'id',
+  pins: 'id',
+  outbox: '++n',
+  log: 'id, at, by',
+  cash: 'id, at, day, kind',
+})
+export const TABLES = db.tables.map(t => t.name).filter(t => t !== 'outbox')
+
+/*
+ * When this phone shares its shop through a server, every change also leaves a note in `outbox`, in the
+ * same transaction, so nothing is missed even if the app closes straight after. sync.js sends them.
+ */
+export const session = { user: '', linked: false }
+const inBrowser = 'document' in globalThis
+export const isLinked = () => (inBrowser ? localStorage.getItem('linked') === '1' : session.linked) // seen by every open tab
+export const setLinked = on => { session.linked = on; if (inBrowser) on ? localStorage.setItem('linked', '1') : localStorage.removeItem('linked') }
+export const SHARED = ['items', 'places', 'parties', 'users', 'kv', 'bills', 'returns', 'receipts', 'ledger', 'moves', 'log', 'cash']
+const note = (t, id, trans) => {
+  if (!isLinked() || trans.remote || (t === 'kv' && id !== 'settings')) return
+  trans.table('outbox').add({ t, id, by: session.user, at: Date.now() })
+}
+for (const t of SHARED) {
+  db.table(t).hook('creating', (id, _, trans) => { note(t, id, trans) })
+  db.table(t).hook('updating', (_, id, __, trans) => { note(t, id, trans) })
+  db.table(t).hook('deleting', (id, _, trans) => { note(t, id, trans) })
+}
+/** The time of an edit: always later than the last one, even if this phone's clock is behind. */
+export const stamp = old => Math.max(Date.now(), (old?.updated || 0) + 1)
 
 export const uid = () => crypto.randomUUID()
 export const getKv = async (k, fallback) => (await db.kv.get(k))?.v ?? fallback
@@ -27,7 +57,10 @@ export const setKv = (k, v) => db.kv.put({ k, v })
 
 export const DEFAULTS = {
   name: '', address: '', phone: '', regime: 'unregistered', gstin: '', state: '', upi: '', series: 'A',
-  expiryDays: 30, lang: 'en', theme: 'auto', sound: true,
+  expiryDays: 30, lang: 'en', theme: 'auto', sound: true, lockMins: 5,
 }
 export const getSettings = async () => ({ ...DEFAULTS, ...(await getKv('settings', {})) })
-export const saveSettings = async patch => setKv('settings', { ...(await getSettings()), ...patch, updated: Date.now() })
+export const saveSettings = patch => db.transaction('rw', db.kv, db.outbox, async () => {
+  const old = await getSettings()
+  await setKv('settings', { ...old, ...patch, updated: stamp(old) })
+})

@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, getKv, saveSettings, setKv } from '../db.js'
-import { exportAll, importAll, Problem, receive, removePlace, saveItem, savePlace } from '../ops.js'
+import { db, getKv } from '../db.js'
+import { backupDone, changeSettings, importAll, noteImport, openBackup, Problem, receive, removePlace, saveItem, savePlace, sealedBackup, setBackupPassword } from '../ops.js'
 import { gstinOk, placeCode, STATES } from '../core/codes.js'
 import { day, rupees, toPaise, toQty, UNITS } from '../core/num.js'
 import { RATES } from '../core/gst.js'
 import { parseCsv, toCsv } from '../core/report.js'
-import { Choice, dateText, download, Empty, Field, matches, Select, toast, useAction, useItems, usePlaces, useShop, useT } from '../ui.jsx'
+import { Choice, dateText, download, Empty, Field, matches, Select, Sheet, toast, useAction, useItems, useMe, usePlaces, useShop, useT } from '../ui.jsx'
+import { need } from '../core/problem.js'
+import { Prefs } from './users.jsx'
+import { useLink } from './phones.jsx'
 import { Qr } from './qr.jsx'
 
 export function Settings() {
@@ -15,7 +18,8 @@ export function Settings() {
   const [run, busy] = useAction()
   const [f, setF] = useState(shop)
   const set = k => v => setF(o => ({ ...o, [k]: v }))
-  const now = k => v => { set(k)(v); saveSettings({ [k]: v }) }
+  const me = useMe()
+  const linked = useLink()
   const gst = f.regime !== 'unregistered'
   const save = e => {
     e.preventDefault()
@@ -24,15 +28,13 @@ export function Settings() {
       if (!/^[A-Z]{1,3}$/.test(f.series)) throw new Problem('The bill prefix is one to three letters.')
       if (f.upi && !/^[\w.-]+@[\w.-]+$/.test(f.upi)) throw new Problem('A UPI ID looks like name@bank.')
       const { name, address, phone, regime, gstin, upi, series } = f
-      await saveSettings({ name: name.trim(), address: address.trim(), phone, regime, gstin, upi: upi.trim(), series, state: gst ? gstin.slice(0, 2) : f.state, expiryDays: Math.max(1, parseInt(f.expiryDays) || 30) })
+      await changeSettings({ name: name.trim(), address: address.trim(), phone, regime, gstin, upi: upi.trim(), series, state: gst ? gstin.slice(0, 2) : f.state, expiryDays: Math.max(1, parseInt(f.expiryDays) || 30), lockMins: Number(f.lockMins) })
       toast(t('Saved'))
     })
   }
   return (
     <form onSubmit={save}>
-      <p className="label">{t('Language')}</p><Choice label={t('Language')} value={f.lang} onChange={now('lang')} options={[['en', 'English'], ['hi', 'हिन्दी']]} />
-      <p className="label">{t('Colours')}</p><Choice label={t('Colours')} value={f.theme} onChange={now('theme')} options={[['auto', t('Same as phone')], ['light', t('Light')], ['dark', t('Dark')]]} />
-      <p className="label">{t('Beep when scanning')}</p><Choice label={t('Beep when scanning')} value={f.sound} onChange={now('sound')} options={[[true, t('On')], [false, t('Off')]]} />
+      {!me.on && <Prefs />}
       <h2>{t('On your bills')}</h2>
       <Field label={t('Shop name')} value={f.name} onChange={set('name')} required />
       <Field label={t('Address')} value={f.address} onChange={set('address')} />
@@ -41,8 +43,9 @@ export function Settings() {
       <Select label={t('GST registration')} value={f.regime} onChange={set('regime')} options={[['unregistered', t('Not registered')], ['composition', t('Composition scheme')], ['regular', t('Regular')]]}
         hint={t({ unregistered: 'Bills show no tax.', composition: 'You give a Bill of Supply and don’t charge GST.', regular: 'Prices include GST. Bills show the tax inside them.' }[f.regime])} />
       {gst && <Field label="GSTIN" value={f.gstin} onChange={v => set('gstin')(v.toUpperCase().trim())} maxLength={15} autoCapitalize="characters" hint={STATES[f.gstin.slice(0, 2)]} />}
-      <div className="two"><Field label={t('Bill number prefix')} value={f.series} onChange={v => set('series')(v.toUpperCase())} maxLength={3} hint={t('Use a different one on each phone.')} />
+      <div className="two">{!linked && <Field label={t('Bill number prefix')} value={f.series} onChange={v => set('series')(v.toUpperCase())} maxLength={3} hint={t('Use a different one on each phone.')} />}
         <Field label={t('Expiry warning (days)')} value={f.expiryDays} onChange={set('expiryDays')} inputMode="numeric" /></div>
+      {me.on && <Select label={t('Lock when not used')} value={f.lockMins} onChange={set('lockMins')} options={[1, 2, 5, 15, 60].map(n => [n, t('After {n} min', { n })])} />}
       <button className="btn main" disabled={busy}>{t('Save')}</button>
     </form>
   )
@@ -95,18 +98,31 @@ export function Data() {
   const [restore, setRestore] = useState(null)
   const last = useLiveQuery(() => getKv('lastBackup', ''), [])
   const bills = useLiveQuery(() => db.bills.count(), [])
+  const sealed = useLiveQuery(async () => !!(await getKv('backupKey')), [])
+  const linked = useLink()
+  const [locked, setLocked] = useState(null)
+  const [choosing, setChoosing] = useState(false)
   const backup = () => run(async () => {
-    await setKv('lastBackup', day())
-    const name = `godown-backup-${day()}.json`, text = JSON.stringify(await exportAll())
-    const file = new File([text], name, { type: 'application/json' })
+    // Plain text is a kind of file that phones agree to share.
+    const name = `godown-backup-${day()}.txt`, text = JSON.stringify(await sealedBackup())
+    const file = new File([text], name, { type: 'text/plain' })
     if (/Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
-      try { return await navigator.share({ files: [file] }) } catch (e) { if (e.name === 'AbortError') return }
+      try { await navigator.share({ files: [file] }); return await backupDone() } catch (e) { if (e.name === 'AbortError') return }
     }
-    download(name, text, 'application/json')
+    download(name, text, 'text/plain')
+    await backupDone()
   })
+  const open = async (file, password) => {
+    const got = await openBackup(file, password)
+    setLocked(got ? null : file); setRestore(got)
+  }
   const choose = async e => {
     const file = e.target.files[0]; e.target.value = ''
-    if (file) run(async () => { try { setRestore(JSON.parse(await file.text())) } catch { throw new Problem('This isn’t a Godown backup file.') } })
+    if (file) run(async () => {
+      let data
+      try { data = JSON.parse(await file.text()) } catch { throw new Problem('This isn’t a Godown backup file.') }
+      await open(data)
+    })
   }
   const load = async e => {
     const file = e.target.files[0]; e.target.value = ''
@@ -126,7 +142,7 @@ export function Data() {
           const item = await saveItem({
             name: get('name'), barcodes: get('barcode').split(/[\s;]+/), price: toPaise(get('price')) || 0, mrp: toPaise(get('mrp')) || 0, cost: toPaise(get('cost')) || 0, unit, rate,
             hsn: get('hsn'), reorder: toQty(get('reorder')) || 0, expiry: /^(y|yes|1|true)$/i.test(get('expiry')), category: get('group'), local: get('local name'),
-          })
+          }, { quiet: true })
           good++
           const qty = toQty(get('stock'))
           if (qty > 0) opening.push({ itemId: item.id, qty, placeId: '', exp: '', cost: item.cost })
@@ -136,16 +152,20 @@ export function Data() {
         }
       }
       if (opening.length) await receive({ lines: opening, opening: true })
+      if (good) await noteImport(good)
       setProblems(bad); toast(t('Items added: {n}', { n: good }), bad.length > 0)
     })
   }
   return (
     <>
       <h2>{t('Backup')}</h2>
-      <p className="hint">{t('Everything is stored on this phone only. If the phone is lost, only a backup brings it back. Save one to Google Drive every day.')}</p>
+      <p className="hint">{linked ? t('The server keeps a copy of everything and a daily backup on its computer. Save one here too now and then, in case that computer is lost.') : t('Everything is stored on this phone only. If the phone is lost, only a backup brings it back. Save one to Google Drive every day.')}</p>
       <p className="sum"><span>{t('Last backup')}</span><strong>{last ? dateText(last) : t('Never')}</strong></p>
-      <button type="button" className="btn main" disabled={busy} onClick={backup}>{t('Back up now')}</button>
-      <label className="btn">{t('Restore a backup')}<input type="file" accept=".json,application/json" onChange={choose} hidden /></label>
+      <button type="button" className="btn main" disabled={busy || sealed === undefined} onClick={sealed ? backup : () => setChoosing(true)}>{t('Back up now')}</button>
+      {sealed && <button type="button" className="btn" onClick={() => setChoosing(true)}>{t('Change the backup password')}</button>}
+      {choosing && <PasswordSheet onClose={() => setChoosing(false)} />}
+      {locked && <OpenSheet made={locked.made} onClose={() => setLocked(null)} onOpen={p => open(locked, p)} />}
+      {!linked && <label className="btn">{t('Restore a backup')}<input type="file" accept=".txt,.json,text/plain,application/json" onChange={choose} hidden /></label>}
       {restore && <div className="notice warn"><b>{t('Replace everything on this phone?')}</b><span>{t('Bills here that will be replaced: {n}. The backup is from {d}.', { n: bills, d: restore.made ? dateText(day(Date.parse(restore.made))) : '?' })}</span>
         <div className="two"><button type="button" className="btn" onClick={() => setRestore(null)}>{t('Keep what I have')}</button><button type="button" className="btn main" disabled={busy} onClick={() => run(async () => { await importAll(restore); setRestore(null); toast(t('Backup restored')) })}>{t('Replace')}</button></div></div>}
       <h2>{t('Import items')}</h2>
@@ -154,5 +174,34 @@ export function Data() {
       <label className="btn">{t('Choose a CSV file')}<input type="file" accept=".csv,text/csv" onChange={load} hidden /></label>
       {problems.length > 0 && <div className="notice warn"><b>{t('Rows not added: {n}', { n: problems.length })}</b>{problems.slice(0, 20).map(p => <span key={p}>{p}</span>)}</div>}
     </>
+  )
+}
+
+function PasswordSheet({ onClose }) {
+  const t = useT()
+  const [run, busy] = useAction()
+  const [f, setF] = useState({ a: '', b: '' })
+  const submit = e => { e.preventDefault(); run(async () => { need(f.a === f.b, 'The two entries don’t match.'); await setBackupPassword(f.a); toast(t('Password saved. Now back up.')); onClose() }) }
+  return (
+    <Sheet title={t('Backup password')} onClose={onClose}><form onSubmit={submit}>
+      <p>{t('Backups are locked with this password, so nobody else can read your bills and customers. A few unrelated words work well.')}</p>
+      <Field label={t('Password')} type="password" autoComplete="new-password" value={f.a} onChange={a => setF({ ...f, a })} minLength={10} required autoFocus />
+      <Field label={t('Password again')} type="password" autoComplete="new-password" value={f.b} onChange={b => setF({ ...f, b })} required />
+      <p className="notice warn">{t('Write it down and keep it safe. Without it a backup can’t be opened by anyone, including us. Older backups keep the password they were made with.')}</p>
+      <button className="btn main" disabled={busy}>{t('Save password')}</button>
+    </form></Sheet>
+  )
+}
+
+function OpenSheet({ made, onClose, onOpen }) {
+  const t = useT()
+  const [run, busy] = useAction()
+  const [p, setP] = useState('')
+  return (
+    <Sheet title={t('Open the backup')} onClose={onClose}><form onSubmit={e => { e.preventDefault(); run(() => onOpen(p)) }}>
+      <p>{t('This backup from {d} is locked.', { d: made ? dateText(day(Date.parse(made))) : '?' })}</p>
+      <Field label={t('Its password')} type="password" autoComplete="off" value={p} onChange={setP} required autoFocus />
+      <button className="btn main" disabled={busy}>{t('Open')}</button>
+    </form></Sheet>
   )
 }

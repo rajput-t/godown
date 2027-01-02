@@ -1,2 +1,10 @@
 node_modules/
 dist/
+tests/browser/shots/
+*.y4m
+godown-backup-*
+*.bundle
+server/.venv/
+server/data/
+__pycache__/
+.pytest_cache/

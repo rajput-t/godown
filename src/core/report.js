@@ -1,4 +1,4 @@
-import { plain, UNITS } from './num.js'
+import { amount, plain, UNITS } from './num.js'
 
 const TAX = ['taxable', 'cgst', 'sgst', 'igst']
 const add = (map, key, base, line, sign) => {
@@ -22,9 +22,10 @@ export function gstReport(bills, returns) {
       for (const k of TAX) totals[k] += sign * l[k]
     }
   const by = (...ks) => (a, b) => ks.reduce((r, k) => r || (a[k] > b[k]) - (a[k] < b[k]), 0)
+  // One line for each phone's run of numbers, as each has its own prefix.
   const range = (type, list) => {
-    const nos = list.map(d => d.no).sort()
-    return nos.length ? [{ type, from: nos[0], to: nos.at(-1), count: nos.length }] : []
+    const runs = Map.groupBy(list.map(d => d.no).sort(), no => no.split('-')[0])
+    return [...runs.values()].map(nos => ({ type, from: nos[0], to: nos.at(-1), count: nos.length }))
   }
   return {
     totals,
@@ -34,6 +35,25 @@ export function gstReport(bills, returns) {
     issued: [...range('Invoices', bills), ...range('Credit notes', returns)],
     missingHsn: [...new Set(bills.flatMap(b => b.lines.filter(l => !l.hsn).map(l => l.name)))],
   }
+}
+
+/**
+ * A rough profit: sales without GST, less what the goods cost. A regular shop claims back the GST in
+ * its cost, so that is taken out too. Damaged returns lose the goods, so their cost stays in.
+ */
+export function profit(bills, returns) {
+  const costs = new Map(bills.map(b => [b.id, b.lines]))
+  const out = { sales: 0, cost: 0, noCost: new Set() }
+  for (const [d, sign] of [...bills.map(b => [b, 1]), ...returns.map(r => [r, -1])])
+    for (const l of d.lines) {
+      const each = l.cost ?? costs.get(d.billId)?.[l.i]?.cost ?? 0
+      out.sales += sign * l.taxable
+      if (sign > 0 && !each) out.noCost.add(l.name)
+      if (sign < 0 && !d.restock) continue
+      const cost = amount(each, l.qty)
+      out.cost += sign * (d.regime === 'regular' ? Math.round((cost * 10000) / (10000 + l.rate)) : cost)
+    }
+  return { sales: out.sales, cost: out.cost, profit: out.sales - out.cost, noCost: [...out.noCost] }
 }
 
 // A leading = + - @ would run as a formula when the file is opened in Excel.

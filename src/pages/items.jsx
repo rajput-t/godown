@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db.js'
-import { saveItem, writeOff } from '../ops.js'
+import { archiveItem, saveItem, writeOff } from '../ops.js'
 import { plain, qtyText, rupees, toPaise, toQty } from '../core/num.js'
 import { pct, RATES } from '../core/gst.js'
-import { Choice, dateText, Empty, Field, go, matches, Select, Sheet, timeText, toast, unitOptions, useAction, useItems, usePlaces, useShop, useT } from '../ui.jsx'
+import { Choice, dateText, Empty, Field, go, matches, Select, Sheet, timeText, toast, unitOptions, useAction, useItems, useMe, usePlaces, useShop, useT } from '../ui.jsx'
 
 export function ItemSheet({ start = {}, onClose, onSaved }) {
   const t = useT()
@@ -61,6 +61,7 @@ export function ItemSheet({ start = {}, onClose, onSaved }) {
 export function Items() {
   const t = useT()
   const items = useItems()
+  const me = useMe()
   const [q, setQ] = useState('')
   const [adding, setAdding] = useState(false)
   const [limit, setLimit] = useState(100)
@@ -70,7 +71,7 @@ export function Items() {
   return (
     <>
       <div className="search"><input value={q} onChange={e => setQ(e.target.value)} placeholder={t('Name or barcode')} aria-label={t('Name or barcode')} /></div>
-      <button type="button" className="btn" onClick={() => setAdding(true)}>{t('Add an item')}</button>
+      {me.can('items') && <button type="button" className="btn" onClick={() => setAdding(true)}>{t('Add an item')}</button>}
       {!list.length && <Empty>{t(items.length ? 'Nothing matches.' : 'No items yet.')}</Empty>}
       <ul className="rows">{list.slice(0, limit).map(i => { const n = totals.get(i.id) || 0; return (
         <li key={i.id}><a href={'#/item/' + i.id}><b>{i.name}<small>{i.local || i.category}</small></b>
@@ -86,6 +87,7 @@ const KINDS = { opening: 'Opening stock', receive: 'Received', sale: 'Sold', ret
 export function ItemPage({ arg }) {
   const t = useT()
   const shop = useShop()
+  const me = useMe()
   const item = useLiveQuery(() => db.items.get(arg), [arg])
   const stock = useLiveQuery(() => db.stock.where('itemId').equals(arg).toArray(), [arg])
   const moves = useLiveQuery(async () => (await db.moves.where('itemId').equals(arg).sortBy('at')).reverse().slice(0, 30), [arg])
@@ -96,7 +98,7 @@ export function ItemPage({ arg }) {
   if (!item || !stock || !moves) return null
   const total = stock.reduce((a, s) => a + s.qty, 0)
   const where = id => places.get(id) || t('No place')
-  const archive = () => run(async () => { await db.items.update(item.id, { archived: !item.archived, updated: Date.now() }); if (!item.archived) go('items') })
+  const archive = () => run(async () => { await archiveItem(item.id, !item.archived); if (!item.archived) go('items') })
   return (
     <>
       <section className="itemhead"><h2>{item.name}</h2>{item.local && <p>{item.local}</p>}
@@ -104,11 +106,11 @@ export function ItemPage({ arg }) {
           <div><span>{t('Price')}</span><strong>{rupees(item.price)}</strong></div>{item.mrp > 0 && <div><span>{t('MRP')}</span><strong>{rupees(item.mrp)}</strong></div>}</div>
         <p className="hint">{shop.regime === 'regular' && `GST ${pct(item.rate)} · HSN ${item.hsn || t('missing')} · `}{item.codes.join(', ')}</p>
       </section>
-      <div className="two"><button type="button" className="btn" onClick={() => setEditing(true)}>{t('Change item')}</button><button type="button" className="btn" onClick={archive}>{t(item.archived ? 'Bring back' : 'Stop selling')}</button></div>
+      {me.can('items') && <div className="two"><button type="button" className="btn" onClick={() => setEditing(true)}>{t('Change item')}</button><button type="button" className="btn" onClick={archive}>{t(item.archived ? 'Bring back' : 'Stop selling')}</button></div>}
       <h2>{t('Where it is')}</h2>
       {!stock.length && <Empty>{t('None in stock.')}</Empty>}
       <ul className="rows">{stock.map(s => <li key={s.k}><div><b>{where(s.placeId)}{s.exp && <small>{t('Expires {d}', { d: dateText(s.exp) })}</small>}</b>
-        <span className={s.qty < 0 ? 'bad-text' : ''}>{qtyText(s.qty, item.unit)}</span>{s.qty > 0 && <button type="button" className="small" onClick={() => setWaste(s)}>{t('Write off')}</button>}</div></li>)}</ul>
+        <span className={s.qty < 0 ? 'bad-text' : ''}>{qtyText(s.qty, item.unit)}</span>{s.qty > 0 && me.can('stock') && <button type="button" className="small" onClick={() => setWaste(s)}>{t('Write off')}</button>}</div></li>)}</ul>
       <h2>{t('History')}</h2>
       <ul className="rows">{moves.map(m => <li key={m.id}><div><b>{t(KINDS[m.type])}{m.reason && ` (${t(m.reason)})`}<small>{new Date(m.at).toLocaleDateString('en-IN')} {timeText(m.at)} · {where(m.placeId)}</small></b><span>{m.qty > 0 && '+'}{qtyText(m.qty, item.unit)}</span></div></li>)}</ul>
       {editing && <ItemSheet start={item} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} />}

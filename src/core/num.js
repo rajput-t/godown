@@ -11,7 +11,7 @@ export const toPaise = text => parse(text, 100)
 export const toQty = text => parse(text, 1000)
 
 export const rupees = paise =>
-  '₹' + (paise / 100).toLocaleString('en-IN', { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 })
+  (paise < 0 ? '−₹' : '₹') + (Math.abs(paise) / 100).toLocaleString('en-IN', { minimumFractionDigits: paise % 100 ? 2 : 0, maximumFractionDigits: 2 })
 export const plain = paise => (paise / 100).toFixed(2)
 export const qtyText = (qty, unit) => {
   const n = String(qty / 1000)

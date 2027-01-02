@@ -7,7 +7,7 @@ self.addEventListener('activate', e => e.waitUntil((async () => {
   await self.clients.claim()
 })()))
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin || new URL(e.request.url).pathname.includes('/api/')) return
   e.respondWith(caches.open(CACHE).then(async c =>
     (await c.match(e.request.mode === 'navigate' ? './' : e.request)) || fetch(e.request)))
 })

@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import wasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url'
 import { findCode } from './ops.js'
 import { db } from './db.js'
+import { touch } from './users.js'
 import { isPlaceCode, normCode } from './core/codes.js'
-import { beep, Icon, matches, toast, useItems, useT } from './ui.jsx'
+import { beep, Icon, matches, toast, useItems, useMe, useT } from './ui.jsx'
 import { ItemSheet } from './pages/items.jsx'
 import { rupees } from './core/num.js'
 
@@ -133,9 +134,11 @@ function useWedge(onCode) {
 export function ScanBox({ onItem, onPlace }) {
   const t = useT()
   const items = useItems()
+  const canAdd = useMe().can('items')
   const [q, setQ] = useState('')
   const [adding, setAdding] = useState(null)
   const take = async code => {
+    touch() // scanning without touching the screen still counts as using the app
     if (isPlaceCode(code)) {
       const place = await db.places.where('code').equals(code.slice(2)).first()
       if (place && onPlace) { beep(); return onPlace(place) }
@@ -145,7 +148,8 @@ export function ScanBox({ onItem, onPlace }) {
     const hit = await findCode(code)
     if (hit) { beep(); return onItem(hit.item, hit.qty) }
     beep(false)
-    setAdding({ barcodes: [code] })
+    if (canAdd) setAdding({ barcodes: [code] })
+    else toast(t('No item has that barcode. Ask someone who can add items.'), true)
   }
   useWedge(take)
   const found = q.trim() && items ? items.filter(i => matches(i, q)).slice(0, 8) : []
@@ -164,7 +168,8 @@ export function ScanBox({ onItem, onPlace }) {
       </form>
       {q.trim() && <ul className="rows found">
         {found.map(i => <li key={i.id}><button type="button" onClick={() => choose(i)}><b>{i.name}</b><span>{rupees(i.price)}/{i.unit}</span></button></li>)}
-        <li><button type="button" className="link" onClick={() => { const code = /^\d{8,14}$/.test(q.trim()); setAdding(code ? { barcodes: [q.trim()] } : { name: q.trim() }); setQ('') }}>{t('Add “{q}” as a new item', { q: q.trim() })}</button></li>
+        {canAdd && <li><button type="button" className="link" onClick={() => { const code = /^\d{8,14}$/.test(q.trim()); setAdding(code ? { barcodes: [q.trim()] } : { name: q.trim() }); setQ('') }}>{t('Add “{q}” as a new item', { q: q.trim() })}</button></li>}
+        {!canAdd && !found.length && <li><div>{t('Nothing matches.')}</div></li>}
       </ul>}
       {adding && <ItemSheet start={adding} onClose={() => setAdding(null)} onSaved={i => { setAdding(null); onItem(i, 1000) }} />}
     </section>

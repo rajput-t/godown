@@ -81,6 +81,13 @@ summary { padding: 12px 0; font-weight: 600; color: var(--red-ink) }
 .paper table { width: 100%; border-collapse: collapse; margin: 8px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000 } .paper th, .paper td { text-align: right; padding: 3px 0 3px 8px; vertical-align: top } .paper th:first-child, .paper td:first-child { text-align: left; padding-left: 0; overflow-wrap: anywhere } .paper td small { display: block; font-size: .75rem } .paper .sign { text-align: right; margin-top: 34px }
 .labels { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-top: 14px } .lab { background: #fff; color: #000; border: 1px dashed #888; padding: 8px; text-align: center; display: grid; break-inside: avoid; overflow-wrap: anywhere } .lab .qr { width: 100px; margin: 0 auto 4px }
 
+.who { display: flex; align-items: center; gap: 6px; margin-left: auto; min-height: 44px; max-width: 45%; padding: 4px 12px; border: 1px solid #fff6; border-radius: 22px; background: none; font-size: .9rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.signin { padding-top: 12vh } .signin h1 { margin: 0; color: var(--red-ink) } .signin [aria-pressed=true] { background: var(--ink); color: var(--bg) }
+.code { font: 700 1.35rem ui-monospace, monospace; text-align: center; padding: 16px 6px; border: 2px dashed var(--field); border-radius: 10px; user-select: all }
+.checks { margin: 14px 0; padding: 0; border: 0 } .checks legend { font-weight: 600; font-size: .92rem; padding: 0 } .checks label { display: flex; align-items: center; gap: 12px; min-height: 46px } .checks input { flex: none; width: 24px; height: 24px; accent-color: var(--red) }
+.sum.slim { margin: 6px 0 } .sum.slim span { color: var(--soft) } .sum.slim strong { font-size: 1rem }
+input:disabled { opacity: .6 } .pin { -webkit-text-security: disc; letter-spacing: .2em }
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 @media print {
   .top, .tabs, .toast-wrap, .noprint, .update { display: none !important } body { background: #fff } main { padding: 0; margin: 0; max-width: none }

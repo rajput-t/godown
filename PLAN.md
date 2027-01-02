@@ -4,9 +4,9 @@ One app all the way through. Each phase adds to it, and a shop that needs only p
 
 | Phase | Who it adds | Status |
 | --- | --- | --- |
-| 1. One shop, one phone | Kirana owner | Built 2026-12-26, not yet tried in a shop |
-| 2. Several phones, optional server | Helpers and cashiers | Next |
-| 3. Several shops and godowns | Multi-location retailer | |
+| 1. One shop, one phone | Kirana owner | Built 2026-12-26, extended 2026-12-29, not yet tried in a shop |
+| 2. Several phones, optional server | Helpers and cashiers | Built 2026-12-29, tested with two simulated phones |
+| 3. Several shops and godowns | Multi-location retailer | Next |
 | 4. Wholesale | Distributor, pickers and packers | |
 | 5. Outside logins | Suppliers and delivery staff | |
 | 6. Native Android app | Everyone | |
@@ -17,18 +17,32 @@ One app all the way through. Each phase adds to it, and a shop that needs only p
 - [x] Billing, GST, credit notes, UPI QR, WhatsApp, printing
 - [x] Udhaar accounts, warnings, monthly figures and CSV files
 - [x] Offline, backup and restore, CSV import, Hindi
+- [x] Accounts: a PIN and chosen activities for each person, and who did what (moved up from phase 2)
+- [x] Backups locked with a password, and a reminder when the last one is old
+- [x] Cash drawer with expenses and closing count; rough profit
+- [x] Customer credit limits and supplier dues (moved up from phase 4)
 - [ ] Scan 20 real products on two or three ordinary phones, in shop lighting
 - [ ] Accountant checks bills and one month's GST figures
 - [ ] A week of real use in one shop
 
-## Phase 2: several phones, optional server
-- [ ] Small server (FastAPI and SQLite, one file, one process)
-- [ ] Phones queue changes offline and merge when back online
-- [ ] Sign-in with a PIN; owner, cashier and stock roles; who did what
-- [ ] Turn a one-phone shop into a shared one without re-entering anything
-- [ ] Automatic backups
+### Next ideas for one phone
+Common in shop billing apps or useful in a kirana, roughly in order of value:
+- [ ] Bluetooth receipt printer (needs phase 6 for most printers)
+- [ ] Order quantities suggested from recent sales
+- [ ] Find an old bill by number or customer
+- [ ] Offers, such as buy two get one, and loyalty points
+- [ ] Owner's approval by PIN on a cashier's phone, for one discount or return
+- [ ] More languages
 
-Already in place: records have globally unique ids, bills and movements are never edited, and each phone has its own bill prefix, so numbers can't clash.
+## Phase 2: several phones, optional server
+- [x] Small server (FastAPI and SQLite, one file, one process) that also serves the app
+- [x] Phones queue changes offline and merge when back online
+- [x] The accounts work on every phone, and the server checks them
+- [x] Turn a one-phone shop into a shared one without re-entering anything
+- [x] Automatic daily backups on the server
+- [x] Add a phone by QR code; remove a lost one
+- [ ] Two real phones on a shop's Wi-Fi for a week
+- [ ] Start the server with the computer, without a window
 
 ## Phase 3: several shops and godowns
 - [ ] Stock, prices and bill series per location
@@ -40,9 +54,9 @@ Already in place: every movement and stock row carries a location.
 
 ## Phase 4: wholesale
 - [ ] Batches with their own MRP and cost
-- [ ] Case, inner and piece prices; price lists per customer; credit limits
+- [ ] Case, inner and piece prices; price lists per customer
 - [ ] Sales orders, then a guided pick list in shelf order, pack check by scan, dispatch
-- [ ] Purchase orders, supplier balances, suggested reorders from sales
+- [ ] Purchase orders, suggested reorders from sales
 - [ ] E-invoicing and e-way bills, where turnover or value requires them
 
 ## Phase 5: outside logins

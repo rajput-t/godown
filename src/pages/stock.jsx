@@ -15,7 +15,7 @@ export function Receive() {
   const [run, busy] = useAction()
   const places = usePlaces()
   const suppliers = useLiveQuery(() => db.parties.where('kind').equals('supplier').sortBy('name'), [])
-  const blank = { partyId: '', billNo: '', placeId: '', lines: [] }
+  const blank = { partyId: '', billNo: '', placeId: '', pay: '', lines: [] }
   const [d, setD] = useDraft('receive', blank)
   const [open, setOpen] = useState(null)
   if (!places || !suppliers) return null
@@ -31,7 +31,7 @@ export function Receive() {
   const save = opening => run(async () => {
     const undated = d.lines.find(l => l.expiry && !l.exp)
     if (undated) { setOpen(undated.key); return toast(t('Add the expiry date for {name}.', { name: undated.name }), true) }
-    await receive({ ...d, opening })
+    await receive({ ...d, pay: d.partyId ? d.pay : '', opening })
     setD(blank); toast(t('Stock received')); go('')
   })
   const line = d.lines.find(l => l.key === open)
@@ -48,6 +48,7 @@ export function Receive() {
         <Stepper qty={l.qty} unit={l.unit} name={l.name} onChange={qty => (qty ? setLine(l.key, { qty }) : patch({ lines: d.lines.filter(x => x !== l) }))} /></div></li>)}</ul>
       {d.lines.length > 0 && <>
         <Field label={t('Supplier’s bill number')} value={d.billNo} onChange={v => patch({ billNo: v })} />
+        {d.partyId && <Select label={t('Paid to the supplier')} value={d.pay || ''} onChange={v => patch({ pay: v })} options={[['', t('Don’t record it')], ['later', t('Pay later')], ['cash', t('Paid in cash')], ['upi', t('Paid by UPI')]]} />}
         <div className="dock"><button type="button" className="btn main" disabled={busy} onClick={() => save(false)}>{t('Receive items ({n})', { n: d.lines.length })}<b>{rupees(d.lines.reduce((a, l) => a + amount(l.cost || 0, l.qty), 0))}</b></button></div>
         <button type="button" className="btn" disabled={busy} onClick={() => save(true)}>{t('Save as opening stock instead')}</button>
       </>}

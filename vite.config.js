@@ -16,5 +16,11 @@ const offline = () => ({
     this.emitFile({ type: 'asset', fileName: 'sw.js', source })
   },
 })
+// The browser itself then stops the page from contacting any other site, so records can't be sent out.
+const POLICY = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+const policy = () => ({
+  name: 'policy', apply: 'build',
+  transformIndexHtml: () => [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: POLICY }, injectTo: 'head-prepend' }, { tag: 'meta', attrs: { name: 'referrer', content: 'no-referrer' }, injectTo: 'head-prepend' }],
+})
 // Relative paths, so it runs from any folder of any static host.
-export default defineConfig({ plugins: [react(), offline()], base: './' })
+export default defineConfig({ plugins: [react(), policy(), offline()], base: './', build: { chunkSizeWarningLimit: 700 } })

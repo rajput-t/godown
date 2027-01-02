@@ -1,12 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from './db.js'
+import { db, saveSettings, stamp } from './db.js'
+import { currentId } from './users.js'
 import { UNITS } from './core/num.js'
-import { Problem } from './ops.js'
+import { Problem } from './core/problem.js'
 import hi from './hi.js'
 
 export const Shop = createContext(null)
 export const useShop = () => useContext(Shop)
+/** The signed-in person: { on, id, name, owner, can(...activities) }. With accounts off, everything is allowed. */
+export const Me = createContext(null)
+export const useMe = () => useContext(Me)
+/** Language, colours and sound belong to the person when there are accounts. */
+export const savePrefs = async patch => {
+  const u = currentId() && await db.users.get(currentId())
+  return u ? db.transaction('rw', db.users, db.outbox, () => db.users.update(u.id, { prefs: { ...u.prefs, ...patch }, updated: stamp(u) })) : saveSettings(patch)
+}
 export function useT() {
   const { lang } = useShop()
   return useCallback((text, vars) => {
@@ -25,7 +34,8 @@ const P = {
   people: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-7 7-7s7 3 7 7M16 3.5a4 4 0 010 7M18 14.5c2.5.8 4 3.200 4 6.5',
   back: 'M15 4l-8 8 8 8', close: 'M5 5l14 14M19 5L5 19', torch: 'M8 3h8v4l-2 3v11h-4V10L8 7zM12 13v2', plus: 'M12 4v16M4 12h16', minus: 'M4 12h16',
   search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM16 16l5 5', chart: 'M4 20V10M10 20V4M16 20v-7M22 20H2', gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4v6M9 14v6',
-  tag: 'M3 3h9l9 9-9 9-9-9zM8 8v.1', file: 'M6 2h8l5 5v15H6zM14 2v5h5M12 11v7M9 15l3 3 3-3', place: 'M3 21V4h18v17M3 10h18M3 16h18',
+  user: 'M12 11a4 4 0 100-8 4 4 0 000 8zM4 21c0-4 3-7 8-7s8 3 8 7', cash: 'M3 6h18v12H3zM12 15a3 3 0 100-6 3 3 0 000 6z', lock: 'M5 11h14v10H5zM8 11V7a4 4 0 018 0v4', log: 'M4 6h3M4 12h3M4 18h3M10 6h10M10 12h10M10 18h10',
+  phone: 'M4 2h10v20H4zM17 7h3v13h-3M8 18h2', tag: 'M3 3h9l9 9-9 9-9-9zM8 8v.1', file: 'M6 2h8l5 5v15H6zM14 2v5h5M12 11v7M9 15l3 3 3-3', place: 'M3 21V4h18v17M3 10h18M3 16h18',
 }
 export const Icon = ({ n, size = 24 }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={P[n]} /></svg>
@@ -77,7 +87,10 @@ export function beep(ok = true) {
 }
 
 /** State that survives closing the app halfway through a job. */
-export function useDraft(key, initial) {
+export function useDraft(name, initial) {
+  // Each person has their own half-finished bill.
+  const { id } = useMe()
+  const key = id ? `${id}:${name}` : name
   const [v, show] = useState(() => { try { return JSON.parse(localStorage.getItem('draft:' + key)) ?? initial } catch { return initial } })
   const now = useRef(v)
   // Saved at once, not in an effect: a finished bill's page closes before its effects would run.
@@ -94,9 +107,9 @@ export function Sheet({ title, onClose, children }) {
   const t = useT()
   useEffect(() => { const d = ref.current; d.showModal(); d.querySelector('[data-focus]')?.focus(); return () => d.close() }, [])
   return (
-    <dialog ref={ref} className="sheet" aria-label={title} onCancel={e => { e.preventDefault(); onClose() }} onClick={e => e.target === ref.current && onClose()}>
+    <dialog ref={ref} className="sheet" aria-label={title} onCancel={e => { e.preventDefault(); onClose?.() }} onClick={e => e.target === ref.current && onClose?.()}>
       <div className="sheet-in">
-        <header><h2>{title}</h2><button type="button" className="icon" onClick={onClose} aria-label={t('Close')}><Icon n="close" /></button></header>
+        <header><h2>{title}</h2>{onClose && <button type="button" className="icon" onClick={onClose} aria-label={t('Close')}><Icon n="close" /></button>}</header>
         {children}
       </div>
     </dialog>

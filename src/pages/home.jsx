@@ -1,7 +1,9 @@
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../db.js'
+import { db, getKv } from '../db.js'
+import { mayOpen } from '../App.jsx'
+import { SyncNotice } from './phones.jsx'
 import { addDays, day, qtyText, rupees } from '../core/num.js'
-import { dateText, Empty, Icon, usePlaces, useShop, useT, waLink } from '../ui.jsx'
+import { dateText, Empty, Icon, useMe, usePlaces, useShop, useT, waLink } from '../ui.jsx'
 
 /** What is running low, expiring, or sold without being recorded as received. */
 export function useAlerts() {
@@ -24,29 +26,32 @@ const Tile = ({ to, icon, children, big }) => <a className={'tile' + (big ? ' bi
 export function Home() {
   const t = useT()
   const shop = useShop()
+  const me = useMe()
   const alerts = useAlerts()
   const data = useLiveQuery(async () => {
-    const [bills, returns, items] = await Promise.all([db.bills.where('day').equals(day()).toArray(), db.returns.where('day').equals(day()).toArray(), db.items.count()])
+    const [bills, returns, items, saved, all] = await Promise.all([db.bills.where('day').equals(day()).toArray(), db.returns.where('day').equals(day()).toArray(), db.items.count(), getKv('lastBackup', ''), db.bills.count()])
     const sum = (l, k = 'total') => l.reduce((a, x) => a + x[k], 0)
-    return { count: bills.length, sales: sum(bills) - sum(returns), credit: sum(bills) - sum(bills, 'paidNow'), items }
+    return { count: bills.length, sales: sum(bills) - sum(returns), credit: sum(bills) - sum(bills, 'paidNow'), items, unsafe: all > 0 && saved < addDays(day(), -2) }
   }, [])
   const n = alerts ? alerts.low.length + alerts.expiry.length + alerts.short.length : 0
   return (
     <>
       <section className="today">
         <p>{shop.name || t('Today')}</p>
-        <strong>{rupees(data?.sales || 0)}</strong>
-        <p>{t('Bills today: {n}', { n: data?.count || 0 })}{data?.credit > 0 && ' · ' + t('{x} on credit', { x: rupees(data.credit) })}</p>
+        {me.can('money') && <strong>{rupees(data?.sales || 0)}</strong>}
+        {me.can('money') && <p>{t('Bills today: {n}', { n: data?.count || 0 })}{data?.credit > 0 && ' · ' + t('{x} on credit', { x: rupees(data.credit) })}</p>}
       </section>
-      {!shop.name && <a className="notice" href="#/settings"><b>{t('Set up your shop')}</b><span>{t('Name, address, GST and UPI go on every bill.')}</span></a>}
-      {data?.items === 0 && <a className="notice" href="#/data"><b>{t('Add your items')}</b><span>{t('Scan them one by one, or import a list from a spreadsheet.')}</span></a>}
+      <SyncNotice />
+      {!shop.name && me.owner && <a className="notice" href="#/settings"><b>{t('Set up your shop')}</b><span>{t('Name, address, GST and UPI go on every bill.')}</span></a>}
+      {data?.unsafe && me.owner && <a className="notice warn" href="#/data"><b>{t('Make a backup')}</b><span>{t('The last one is more than two days old, or there isn’t one. A lost phone would lose everything since.')}</span></a>}
+      {data?.items === 0 && me.owner && <a className="notice" href="#/data"><b>{t('Add your items')}</b><span>{t('Scan them one by one, or import a list from a spreadsheet.')}</span></a>}
       {n > 0 && <a className="notice warn" href="#/alerts"><b>{t('Needs attention: {n}', { n })}</b><span>{t('Low stock, expiry dates and missing receipts')}</span></a>}
       <div className="tiles">
-        <Tile to="bill" icon="bill" big>{t('New bill')}</Tile>
+        {me.can('bill') && <Tile to="bill" icon="bill" big>{t('New bill')}</Tile>}
         <Tile to="check" icon="scan" big>{t('Check an item')}</Tile>
-        <Tile to="receive" icon="truck">{t('Receive')}</Tile>
+        {me.can('stock') && <><Tile to="receive" icon="truck">{t('Receive')}</Tile>
         <Tile to="move" icon="move">{t('Move')}</Tile>
-        <Tile to="count" icon="count">{t('Count')}</Tile>
+        <Tile to="count" icon="count">{t('Count')}</Tile></>}
       </div>
     </>
   )
@@ -54,10 +59,11 @@ export function Home() {
 
 export function More() {
   const t = useT()
+  const me = useMe()
   return (
     <ul className="rows menu">
-      {[['bills', 'bill', 'Past bills'], ['people', 'people', 'Customers and suppliers'], ['alerts', 'alert', 'Needs attention'], ['reports', 'chart', 'Sales and GST'],
-        ['places', 'place', 'Places'], ['labels', 'tag', 'Print labels'], ['data', 'file', 'Backup and import'], ['settings', 'gear', 'Shop settings']].map(([to, icon, label]) =>
+      {[['bills', 'bill', 'Past bills'], ['people', 'people', 'Customers and suppliers'], ['cash', 'cash', 'Cash drawer'], ['alerts', 'alert', 'Needs attention'], ['reports', 'chart', 'Sales and GST'],
+        ['places', 'place', 'Places'], ['labels', 'tag', 'Print labels'], ['data', 'file', 'Backup and import'], ['users', 'user', 'People and PINs'], ['activity', 'log', 'Who did what'], ['phones', 'phone', 'Several phones'], ['settings', 'gear', 'Shop settings'], ['me', 'lock', 'My account']].filter(x => mayOpen(me, x[0])).map(([to, icon, label]) =>
         <li key={to}><a href={'#/' + to}><Icon n={icon} /><b>{t(label)}</b></a></li>)}
     </ul>
   )
